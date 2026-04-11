@@ -1,3 +1,13 @@
 cookies.txt
 tmp/
 .patchright-profile/
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Env
+.env
+.env.local
+cookies.txt
