@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vinted listings</title>
+  <style>
+    :root {
+      --bg: #0f0f12;
+      --card: #1a1a1f;
+      --text: #e8e8ec;
+      --muted: #9898a8;
+      --accent: #09b1ba;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding: 1.5rem clamp(1rem, 4vw, 2.5rem) 3rem;
+    }
+    h1 {
+      font-size: 1.35rem;
+      font-weight: 600;
+      margin: 0 0 1.25rem;
+      letter-spacing: -0.02em;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 1.25rem;
+    }
+    article {
+      background: var(--card);
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid rgba(255,255,255,0.06);
+      display: flex;
+      flex-direction: column;
+    }
+    article img {
+      width: 100%;
+      aspect-ratio: 310 / 430;
+      object-fit: cover;
+      display: block;
+      background: #25252c;
+    }
+    .body {
+      padding: 1rem 1.1rem 1.15rem;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .title {
+      font-weight: 600;
+      font-size: 0.95rem;
+      margin: 0;
+    }
+    .meta {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin: 0;
+    }
+    .price {
+      margin-top: auto;
+      padding-top: 0.5rem;
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <h1>Vinted listings</h1>
+  <div class="grid">
+    <article>
+      <img src="https://images1.vinted.net/t/04_020ce_sVWczFpnjJR3wzwBDTKyEdFJ/310x430/1775216228.webp?s=54cf9206748513418ebaea727ee9708f6d5fe7a1" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Dżinsy Levi’s 501 Vintage denim jeans pants</p>
+        <p class="meta">Condition: God</p>
+        <p class="meta">Size: EU 48 | W32</p>
+        <p class="price">204.89 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/04_02670_AAUHk9DJWFnyLwuGPdP7kcbU/310x430/1759930499.webp?s=3a8d6dd982cb9d220555d0dd69a1abdab5fca88d" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Levis 501 jeans - 31/32</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: M</p>
+        <p class="price">100.00 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/05_00a1b_2FatqcaGNNh5sFe3xu4BR3Ep/310x430/1775918808.webp?s=f3a40bf3919dc5cb17741e0883a24f733290fe08" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Levi's 501</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: M</p>
+        <p class="price">122.93 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/04_00822_WNYnmG3jfkhiZkvhJWbXwtDd/310x430/1774195171.webp?s=0653d705a699cadb68525c5d013cbfadb9e87c75" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Levis</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: EU 48 | W32</p>
+        <p class="price">257.19 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/05_00e1c_QLxjzM4nFpPNFhLJauBut1Ya/310x430/1775153672.webp?s=a1dca407d20fe20b03acbee02a0484feeab4821c" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Levi’s 501</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: M</p>
+        <p class="price">240.52 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/05_017bd_aWW5KBbSfo8uX7ZskAs6pzF7/310x430/1775822468.webp?s=4c5474032c7328a170f21278555e6b3cd6759a44" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Jeansy Levi’s 501</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: EU 46 | W29</p>
+        <p class="price">213.80 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/05_006c8_AjHVuVXiquByYCzcNwpJGRwY/310x430/1775901584.webp?s=5d14d55de60734b26b1d8eb26b54aba5dc5b1185" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Levis 501 som nya ljusblå W31 L 30</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: S</p>
+        <p class="price">209.10 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/06_0134e_eNjypfut5kkao9RtL8oGz2q6/310x430/1775825221.webp?s=30b053953504216940db2f183f7b428f0d7e6108" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Levis 501 W27/L32</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: M / 38 / 10</p>
+        <p class="price">209.10 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/01_01e02_spqdPXK1ctvQzqS3yqHkUgLg/310x430/1775824852.webp?s=4a1110727c7729fc553df7ed55e485aba814c215" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Levis 501 W25 L30</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: S / 36 / 8</p>
+        <p class="price">192.42 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/05_0118d_9uTdmDMz1LegbFaTYqRzQS7N/310x430/1775895365.webp?s=b0d5e4dca2b7e94db0fbf9fb937fc502ff333e20" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">Levis 501 ST</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: EU 48 | W32</p>
+        <p class="price">120.00 kr.</p>
+      </div>
+    </article>
+    <article>
+      <img src="https://images1.vinted.net/t/01_02670_hCCHkZPcCrPb2C6vhdtuC2V8/310x430/1772977767.webp?s=9966e592dc6884ae4ea79922395a609df09b62eb" alt="" width="310" height="430" loading="lazy" />
+      <div class="body">
+        <p class="title">LEVI’s 501 jeans</p>
+        <p class="meta">Condition: Meget god</p>
+        <p class="meta">Size: EU 48 | W31</p>
+        <p class="price">350.00 kr.</p>
+      </div>
+    </article>
+  </div>
+</body>
+</html>

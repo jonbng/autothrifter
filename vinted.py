@@ -5,6 +5,7 @@ import json
 import math
 import random
 import re
+import time
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -208,6 +209,10 @@ def create_vinted_post(
     `condition` is a Vinted condition id (1, 2, 3, 4, or 6) or an English
     alias such as "satisfactory" or "very_good" — not translated UI text.
 
+    `size` is matched against the size dropdown's rows on alphanumeric
+    tokens, so locale-neutral labels like "M", "EU 42", or "W32 L30" work
+    on any vinted.* domain (see `_pick_size`).
+
     `color` and `material` strings are ignored for selection: the first option
     in each dropdown is chosen (locale-independent).
     """
@@ -291,7 +296,7 @@ def create_vinted_post(
 
         # --- size (only shown for some categories) ---
         if size and page.locator('[data-testid="size-select-dropdown-input"]').count():
-            _pick_dropdown(page, "size-select-dropdown", size)
+            _pick_size(page, size)
             print(f"[ok] size: {size}")
             _think(page)
 
@@ -489,6 +494,109 @@ def _pick_dropdown_first_option(
     _think(page, 300, 700)
 
 
+_SIZE_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def _normalize_size_tokens(label: str) -> set[str]:
+    """Break a size label into lowercase alphanumeric tokens for matching.
+
+    "XXS / 32 / 4" -> {'xxs', '32', '4'}
+    "EU 42" -> {'eu', '42'}
+    "W32 L30" -> {'w32', 'l30'}
+    """
+    return set(_SIZE_TOKEN_RE.findall(label.lower()))
+
+
+def _match_size_row(query: str, rows: list[dict]) -> int | None:
+    """Pick the index of the row whose title best matches `query`.
+
+    Scoring is by token-set overlap after lowercasing. Rows whose titles are
+    a proper superset of the query's tokens are preferred (so "M" matches
+    "M / 38 / 10" over "XXL / 44 / 16" — zero overlap there — and over
+    "M / 38 / 10" vs something like "Other" which has no token overlap).
+    """
+    q_tokens = _normalize_size_tokens(query)
+    if not q_tokens:
+        return None
+
+    best_idx: int | None = None
+    best_score = 0
+    for i, row in enumerate(rows):
+        r_tokens = _normalize_size_tokens(row["title"])
+        overlap = len(q_tokens & r_tokens)
+        if overlap == 0:
+            continue
+        # Prefer rows where every query token is present in the row.
+        fully_contained = q_tokens.issubset(r_tokens)
+        # Score: (fully_contained bonus, overlap count, -row-token-count)
+        # fewer extra tokens in the row breaks ties toward the tighter match.
+        score = overlap * 10 + (5 if fully_contained else 0) - len(r_tokens)
+        if score > best_score or best_idx is None:
+            best_score = score
+            best_idx = i
+    return best_idx
+
+
+def _pick_size(page: Page, size: str) -> None:
+    """Open the size dropdown and click the row matching `size` by token overlap.
+
+    Every row carries a stable id (data-testid="size-N") that does not depend
+    on the UI language, but the IDs themselves vary per category so we can't
+    hard-code them. Instead we read each row's visible title and match against
+    `size` on alphanumeric tokens — letter sizes ("M"), numeric sizes ("38"),
+    and denim sizes ("W32 L30") are locale-independent, so this works on
+    vinted.dk / .fr / .de / .pl / etc. without translation tables.
+
+    Rows whose labels ARE translated (e.g. "Én størrelse" / "One size",
+    "Andet" / "Other") have no alphanumeric tokens to share with an English
+    query and will not match — pass the size as it appears on the garment
+    label instead, or leave it None.
+    """
+    testid_prefix = "size-select-dropdown"
+    trigger = page.locator(f'[data-testid="{testid_prefix}-input"]').first
+    _think(page, 300, 700)
+    _human_click(page, trigger)
+
+    content_sel = f'[data-testid="{testid_prefix}-content"]'
+    try:
+        page.wait_for_selector(content_sel, timeout=5000)
+    except PWTimeout:
+        _dump(page, f"{testid_prefix}_no_open")
+        raise
+    _think(page, 400, 900)
+
+    # Collect (testid, title) for every clickable size row.
+    row_locators = page.locator(
+        f'{content_sel} [role="button"][data-testid^="size-"]'
+    ).all()
+    rows: list[dict] = []
+    for row in row_locators:
+        testid = row.get_attribute("data-testid") or ""
+        # Skip the per-row --title / --suffix children — only the parent row
+        # is role=button, but filter defensively in case Vinted adds more.
+        if not testid.startswith("size-") or "--" in testid:
+            continue
+        title_el = row.locator('[data-testid$="--title"]').first
+        title = title_el.text_content() if title_el.count() else row.text_content()
+        rows.append({"testid": testid, "title": (title or "").strip()})
+
+    if not rows:
+        _dump(page, f"{testid_prefix}_empty", content_sel)
+        raise RuntimeError(f"no size rows visible in {testid_prefix}")
+
+    idx = _match_size_row(size, rows)
+    if idx is None:
+        labels = ", ".join(f"{r['testid']}={r['title']!r}" for r in rows)
+        _dump(page, f"{testid_prefix}_no_match", content_sel)
+        raise RuntimeError(f"no size match for {size!r}; available rows: {labels}")
+
+    chosen = rows[idx]
+    option = page.locator(f'[data-testid="{chosen["testid"]}"]').first
+    _think(page, 200, 500)
+    _human_click(page, option, click_timeout=5000)
+    _think(page, 300, 700)
+
+
 def _pick_condition(page: Page, condition: str | int) -> None:
     """Open the condition list and pick by stable id (data-testid='condition-N')."""
     testid_prefix = "category-condition-single-list"
@@ -567,6 +675,7 @@ def _pick_category(page: Page, category: str) -> None:
 #
 # Parsing that one string is more reliable than chasing five different
 # nested spans — Vinted reshuffles its DOM more often than its aria labels.
+# Thumbnail: img[data-testid$="--image--img"] inside the same grid-item.
 
 _LISTING_RE = re.compile(
     r"^(?P<title>.*?), "
@@ -585,14 +694,21 @@ def search_vinted(
 ) -> list[dict]:
     """Search Vinted by text query and return a list of listing dicts.
 
-    Each dict has: title, brand, condition, size, price, url.
+    Each dict has: title, brand, condition, size, price, url, image_url.
     Uses the same persistent-context + cookie flow as create_vinted_post so
     DataDome sees a consistent session.
     """
     cookies_path = Path(cookies_file)
     _reset_cursor()
 
+    timings: list[tuple[str, float]] = []
+    search_t0 = time.perf_counter()
+
+    def _mark(label: str, t_start: float) -> None:
+        timings.append((label, time.perf_counter() - t_start))
+
     with sync_playwright() as pw:
+        t = time.perf_counter()
         user_data_dir = Path(".patchright-profile").absolute()
         user_data_dir.mkdir(exist_ok=True)
         context = pw.chromium.launch_persistent_context(
@@ -606,33 +722,63 @@ def search_vinted(
             permissions=["geolocation"],
             color_scheme="light",
         )
+        _mark("launch_persistent_context", t)
+
+        t = time.perf_counter()
         page = context.pages[0] if context.pages else context.new_page()
+        _mark("get_or_new_page", t)
 
         if cookies_path.exists():
+            t = time.perf_counter()
             context.add_cookies(_load_cookies(cookies_path))
+            _mark("add_cookies", t)
             print(f"[ok] loaded cookies from {cookies_path}")
 
         search_url = f"{VINTED_URL}/catalog?search_text={quote_plus(query)}"
+        t = time.perf_counter()
         page.goto(search_url, wait_until="domcontentloaded")
+        _mark("page.goto(search)", t)
+
         try:
+            t = time.perf_counter()
             page.wait_for_selector('[data-testid="grid-item"]', timeout=15000)
+            _mark("wait_for_selector(grid-item)", t)
         except PWTimeout:
             _dump(page, "search_no_grid")
             context.close()
             raise RuntimeError(f"no grid items appeared for query '{query}'")
-        _think(page, 1200, 2500)  # let lazy images settle
+
         print(f"[ok] loaded search: {page.url}")
 
+        # One round-trip: per-item locators + get_attribute each call the browser.
+        t = time.perf_counter()
+        rows = page.evaluate(
+            """() => {
+                const nodes = document.querySelectorAll('[data-testid="grid-item"]');
+                const out = [];
+                for (const el of nodes) {
+                    const a = el.querySelector('a[data-testid$="--overlay-link"]');
+                    if (!a) continue;
+                    const img = el.querySelector('img[data-testid$="--image--img"]');
+                    out.push({
+                        title: a.getAttribute('title') || '',
+                        href: a.getAttribute('href') || '',
+                        image_url: (img && img.getAttribute('src')) || '',
+                    });
+                }
+                return out;
+            }"""
+        )
+        _mark("page.evaluate(grid rows)", t)
+
+        t = time.perf_counter()
         results: list[dict] = []
-        items = page.locator('[data-testid="grid-item"]').all()
-        for item in items:
+        for row in rows:
             if len(results) >= max_results:
                 break
-            link = item.locator('a[data-testid$="--overlay-link"]').first
-            if not link.count():
-                continue
-            title_attr = link.get_attribute("title") or ""
-            href = link.get_attribute("href") or ""
+            title_attr = row.get("title") or ""
+            href = row.get("href") or ""
+            image_url = row.get("image_url") or ""
             m = _LISTING_RE.match(title_attr)
             if not m:
                 # skip ads / promo tiles / anything that doesn't match the schema
@@ -645,24 +791,40 @@ def search_vinted(
                     "size": m.group("size").strip(),
                     "price": m.group("price").strip().replace("\xa0", " "),
                     "url": href,
+                    "image_url": image_url,
                 }
             )
+        _mark("python regex + build results", t)
 
         print(f"[ok] parsed {len(results)} listing(s)")
+        t = time.perf_counter()
         context.close()
+        _mark("context.close()", t)
+
+    total = time.perf_counter() - search_t0
+    # Longest steps first — easy to spot bottlenecks
+    ranked = sorted(timings, key=lambda x: -x[1])
+    width = max(len(lbl) for lbl, _ in timings) if timings else 0
+    print()
+    print("[timing] search_vinted (slowest first)")
+    for lbl, sec in ranked:
+        print(f"  {lbl:{width}s}  {sec:8.3f}s")
+    print(f"  {'TOTAL'.ljust(width)}  {total:8.3f}s")
 
     return results
 
 
 def format_results(results: list[dict]) -> str:
-    """Pretty-print search results as Title/Condition/Size/Price blocks."""
+    """Pretty-print search results as Title/Condition/Size/Price/Image blocks."""
     blocks = []
     for r in results:
+        img = r.get("image_url") or ""
         blocks.append(
             f"Title: {r['title']}\n"
             f"Condition: {r['condition']}\n"
             f"Size: {r['size']}\n"
-            f"Price: {r['price']}"
+            f"Price: {r['price']}\n"
+            f"Image: {img}"
         )
     return "\n\n".join(blocks)
 
