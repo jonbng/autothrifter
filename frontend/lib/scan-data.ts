@@ -1,10 +1,11 @@
 import "server-only"
 
-import { supabase } from "./supabase"
+import { getSupabase } from "./supabase"
 import type { Scan, SimilarProduct } from "./scans"
 
 /** Fetch the most recent scans for the overview page. */
 export async function listScans(limit = 60): Promise<Scan[]> {
+  const supabase = getSupabase()
   const { data, error } = await supabase
     .from("scans")
     .select(
@@ -27,6 +28,7 @@ export async function getLiveScan(id?: string): Promise<{
   scan: Scan
   similar: SimilarProduct[]
 } | null> {
+  const supabase = getSupabase()
   const baseSelect =
     "id,status,error_message,photos,search_query,title,description,price,category,condition,color,brand,size,material,package_size,model,created_at,updated_at"
 
@@ -61,6 +63,7 @@ export async function getLiveScan(id?: string): Promise<{
 export async function getScanWithSimilarById(
   scanId: string
 ): Promise<{ scan: Scan; similar: SimilarProduct[] } | null> {
+  const supabase = getSupabase()
   const { data: scanRow, error } = await supabase
     .from("scans")
     .select(
