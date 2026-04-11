@@ -9,9 +9,13 @@ import {
   type ReactNode,
 } from "react"
 
+import { ChevronDown, ChevronUp } from "lucide-react"
+import { motion } from "motion/react"
+
 import { CameraFeed } from "@/components/camera-feed"
 import { SimilarItems } from "@/components/similar-items"
 import { ACTIVE_STEP_SCROLL_DURATION_MS, StepList } from "@/components/step-list"
+import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { URDFViewer } from "@/components/urdf-viewer"
 import { useRobotJoints } from "@/lib/robot-api"
@@ -46,6 +50,14 @@ const LEFT_MIN_PCT = 22
 const LEFT_MAX_PCT = 78
 
 const TEST_STEP_MS = 2200
+
+/** Live view scale — spring so expand/collapse feel tactile without overshooting past 0. */
+const LIVE_PANEL_TRANSITION = {
+  type: "spring" as const,
+  stiffness: 540,
+  damping: 40,
+  mass: 0.72,
+}
 
 function fallbackCardOverlapPx(): number {
   if (typeof window === "undefined") return 352
@@ -511,6 +523,14 @@ function LiveRightColumn({
   testDemo: boolean
 }) {
   const [liveViewTab, setLiveViewTab] = useState<"camera" | "twin">("camera")
+  const [livePanelExpanded, setLivePanelExpanded] = useState(true)
+  /**
+   * After collapse, shell stays open until scale finishes; then we snap max-h to 0.
+   * `feedShellOpen = livePanelExpanded || !collapseClipShut` avoids max-height anim fighting transform.
+   */
+  const [collapseClipShut, setCollapseClipShut] = useState(false)
+  const livePanelExpandedRef = useRef(livePanelExpanded)
+  livePanelExpandedRef.current = livePanelExpanded
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
   const [measuredOverlapPx, setMeasuredOverlapPx] = useState(0)
@@ -531,6 +551,14 @@ function LiveRightColumn({
     ro.observe(overlayEl)
     return () => ro.disconnect()
   }, [])
+
+  useEffect(() => {
+    if (livePanelExpanded) {
+      setCollapseClipShut(false)
+    }
+  }, [livePanelExpanded])
+
+  const feedShellOpen = livePanelExpanded || !collapseClipShut
 
   const stepIdx = pipelineStepIndex(status)
   const compsUnlocked =
@@ -587,48 +615,110 @@ function LiveRightColumn({
 
       <div
         ref={overlayRef}
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-background/80 via-background/40 to-transparent pt-24 pb-4 sm:pb-5"
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-0 z-20 pb-4 sm:pb-5",
+          livePanelExpanded &&
+            "bg-gradient-to-t from-background/80 via-background/40 to-transparent pt-24"
+        )}
       >
-        <div className="pointer-events-auto min-w-0 px-4 sm:px-5">
+        <div className="pointer-events-auto w-full min-w-0 px-4 sm:px-5">
           <Tabs
             value={liveViewTab}
             onValueChange={(v) => setLiveViewTab(v as "camera" | "twin")}
             className={cn(
-              "relative overflow-hidden rounded-xl border border-border/60 bg-background shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.07),0_0_28px_-8px_rgb(0_0_0_/_0.04)] dark:shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.275),0_0_28px_-8px_rgb(0_0_0_/_0.175)]"
+              "relative",
+              !livePanelExpanded && "min-h-11"
             )}
           >
-            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-2 p-3">
-              <TabsList
-                variant="default"
-                className="pointer-events-auto h-8 border border-border/60 bg-background/90 p-0.5 shadow-sm backdrop-blur-md"
-              >
-                <TabsTrigger value="camera" className="px-2.5 text-xs">
-                  Camera
-                </TabsTrigger>
-                <TabsTrigger value="twin" className="px-2.5 text-xs">
-                  Digital twin
-                </TabsTrigger>
-              </TabsList>
-              {liveViewTab === "twin" ? (
-                <div className="pointer-events-auto">
+            <div
+              className={cn(
+                "relative min-w-0 overflow-hidden rounded-xl [container-type:inline-size]",
+                feedShellOpen
+                  ? "max-h-[min(40vh,100cqw)]"
+                  : "max-h-0"
+              )}
+            >
+              {livePanelExpanded && liveViewTab === "twin" ? (
+                <div className="absolute top-2 right-2 z-10">
                   <JointHealth status={joints.status} />
                 </div>
               ) : null}
+              <motion.div
+                initial={false}
+                animate={{ scale: livePanelExpanded ? 1 : 0 }}
+                transition={LIVE_PANEL_TRANSITION}
+                onAnimationComplete={() => {
+                  if (!livePanelExpandedRef.current) setCollapseClipShut(true)
+                }}
+                style={{
+                  transformOrigin:
+                    "calc(100% - 1.5rem) calc(100% - 1.5rem)",
+                }}
+                className="w-full min-w-0"
+              >
+                <TabsContent
+                  value="camera"
+                  className="m-0 mt-0 w-full overflow-hidden rounded-xl bg-black outline-none"
+                >
+                  <CameraFeed className="h-[min(40vh,100cqw)] w-full min-h-0 bg-black" />
+                </TabsContent>
+                <TabsContent
+                  value="twin"
+                  className="m-0 mt-0 w-full overflow-hidden rounded-xl bg-muted/20 outline-none"
+                >
+                  <URDFViewer
+                    url="/urdf/TRLC-DK1-Follower.urdf"
+                    jointPositions={joints.positions}
+                    className="relative h-[min(40vh,100cqw)] w-full min-h-0"
+                  />
+                </TabsContent>
+              </motion.div>
             </div>
-            <TabsContent value="camera" className="m-0 mt-0 outline-none">
-              <div className="flex justify-center overflow-hidden bg-black">
-                <CameraFeed className="aspect-square w-full max-w-[40vh] min-h-0 min-w-0" />
-              </div>
-            </TabsContent>
-            <TabsContent value="twin" className="m-0 mt-0 outline-none">
-              <div className="flex justify-center overflow-hidden bg-muted/20">
-                <URDFViewer
-                  url="/urdf/TRLC-DK1-Follower.urdf"
-                  jointPositions={joints.positions}
-                  className="relative aspect-square w-full max-w-[40vh] min-h-0 min-w-0"
+
+            <div className="pointer-events-auto absolute right-3 bottom-3 z-20 max-w-[calc(100%-1.5rem)]">
+              <div className="flex h-9 w-fit max-w-full shrink-0 items-stretch overflow-hidden rounded-full border border-border/60 bg-muted/80 shadow-sm backdrop-blur-md dark:bg-muted/60">
+                <TabsList
+                  variant="default"
+                  className="!h-9 w-fit min-w-0 shrink-0 items-stretch gap-0 rounded-none border-0 bg-transparent p-0 shadow-none"
+                >
+                  <TabsTrigger
+                    value="camera"
+                    className="flex h-9 shrink-0 items-center justify-center rounded-full px-3 py-0 text-xs leading-none after:hidden"
+                  >
+                    Camera
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="twin"
+                    className="flex h-9 shrink-0 items-center justify-center rounded-full px-3 py-0 text-xs leading-none after:hidden"
+                  >
+                    Digital twin
+                  </TabsTrigger>
+                </TabsList>
+                <div
+                  className="w-px shrink-0 self-stretch bg-border/70"
+                  aria-hidden
                 />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-lg"
+                  className="size-9 shrink-0 rounded-none border-0 p-0 shadow-none hover:bg-background/60"
+                  aria-expanded={livePanelExpanded}
+                  aria-label={
+                    livePanelExpanded
+                      ? "Collapse live view"
+                      : "Expand live view"
+                  }
+                  onClick={() => setLivePanelExpanded((v) => !v)}
+                >
+                  {livePanelExpanded ? (
+                    <ChevronDown className="size-4" aria-hidden />
+                  ) : (
+                    <ChevronUp className="size-4" aria-hidden />
+                  )}
+                </Button>
               </div>
-            </TabsContent>
+            </div>
           </Tabs>
         </div>
       </div>

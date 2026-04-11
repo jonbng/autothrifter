@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react"
 
 import { useRobotApiUrl } from "@/lib/robot-api"
+import { cn } from "@/lib/utils"
 
 type Props = {
   /** Optional CSS class applied to the outer container. */
@@ -42,13 +43,13 @@ export function CameraFeed({ className, path = "/camera/stream" }: Props) {
 
   return (
     <div
-      className={
-        "bg-muted/40 text-muted-foreground relative flex min-h-0 items-center justify-center overflow-hidden " +
-        (className ?? "")
-      }
+      className={cn(
+        "relative min-h-0 overflow-hidden bg-muted/40 text-muted-foreground",
+        className
+      )}
     >
       {!robotApiUrl && (
-        <p className="px-4 text-center text-xs">
+        <p className="absolute inset-0 flex items-center justify-center px-4 text-center text-xs">
           Set the robot API URL to see the live camera feed.
         </p>
       )}
@@ -61,20 +62,22 @@ export function CameraFeed({ className, path = "/camera/stream" }: Props) {
             key={streamUrl}
             src={streamUrl}
             alt="Live camera feed"
-            className={
-              "h-full w-full object-contain transition-opacity " +
-              (status === "live" ? "opacity-100" : "opacity-0")
-            }
+            className={cn(
+              "absolute inset-0 size-full object-cover transition-opacity",
+              status === "live" ? "opacity-100" : "opacity-0"
+            )}
             onLoad={() => setStatus("live")}
             onError={() => setStatus("error")}
           />
 
           {status === "loading" && (
-            <p className="absolute text-xs">Connecting to camera…</p>
+            <p className="absolute inset-0 flex items-center justify-center text-xs">
+              Connecting to camera…
+            </p>
           )}
 
           {status === "error" && (
-            <div className="absolute flex flex-col items-center gap-2 px-4 text-center">
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center">
               <p className="text-xs">
                 Couldn&rsquo;t reach the camera stream. Check that the API is
                 running and CORS is allowed.
