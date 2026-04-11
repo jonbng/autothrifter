@@ -182,6 +182,45 @@ def _save_cookies(context: BrowserContext, cookies_file: str | Path) -> None:
     Path(cookies_file).write_text(json.dumps(cookies, indent=2))
 
 
+def _ensure_logged_in(
+    page: Page,
+    context: BrowserContext,
+    cookies_path: Path,
+    *,
+    headless: bool,
+) -> None:
+    """Attach stored cookies, or prompt the user to log in manually.
+
+    If ``cookies_path`` exists, its cookies are added to ``context`` and we
+    return. Otherwise we navigate to Vinted, print a prompt, and block on
+    ``input()`` until the user has finished logging in — then snapshot the
+    resulting cookies so the next run can skip the prompt.
+
+    Headless mode raises instead, since there's no window for the user to
+    interact with. Run once headful to seed ``cookies.txt``.
+    """
+    if cookies_path.exists():
+        context.add_cookies(_load_cookies(cookies_path))
+        print(f"[ok] loaded cookies from {cookies_path}")
+        return
+
+    if headless:
+        raise RuntimeError(
+            f"{cookies_path} not found and headless=True — can't prompt "
+            f"for manual login. Run once headful to create {cookies_path}."
+        )
+
+    _safe_goto(page, VINTED_URL)
+    print("=" * 60)
+    print(f"[login] No {cookies_path} found.")
+    print("[login] Log in to Vinted in the browser window that just opened.")
+    print("[login] When you're fully logged in, come back here and press Enter.")
+    print("=" * 60)
+    input()
+    _save_cookies(context, cookies_path)
+    print(f"[ok] saved cookies to {cookies_path}")
+
+
 def _safe_goto(
     page: Page,
     url: str,
@@ -303,24 +342,7 @@ def create_vinted_post(
         )
         page = context.pages[0] if context.pages else context.new_page()
 
-        if cookies_path.exists():
-            context.add_cookies(_load_cookies(cookies_path))
-            print(f"[ok] loaded cookies from {cookies_path}")
-        else:
-            if headless:
-                raise RuntimeError(
-                    f"{cookies_path} not found and headless=True — can't prompt "
-                    f"for manual login. Run once headful to create cookies.txt."
-                )
-            _safe_goto(page, VINTED_URL)
-            print("=" * 60)
-            print("[login] No cookies.txt found.")
-            print("[login] Log in to Vinted in the browser window that just opened.")
-            print("[login] When you're fully logged in, come back here and press Enter.")
-            print("=" * 60)
-            input()
-            _save_cookies(context, cookies_path)
-            print(f"[ok] saved cookies to {cookies_path}")
+        _ensure_logged_in(page, context, cookies_path, headless=headless)
 
         _safe_goto(page, NEW_ITEM_URL)
         page.wait_for_selector('[data-testid="title--input"]', timeout=15000)
@@ -794,11 +816,9 @@ def search_vinted(
         page = context.pages[0] if context.pages else context.new_page()
         _mark("get_or_new_page", t)
 
-        if cookies_path.exists():
-            t = time.perf_counter()
-            context.add_cookies(_load_cookies(cookies_path))
-            _mark("add_cookies", t)
-            print(f"[ok] loaded cookies from {cookies_path}")
+        t = time.perf_counter()
+        _ensure_logged_in(page, context, cookies_path, headless=headless)
+        _mark("ensure_logged_in", t)
 
         search_url = f"{VINTED_URL}/catalog?search_text={quote_plus(query)}"
         t = time.perf_counter()
@@ -867,7 +887,6 @@ def search_vinted(
         # Always refresh cookies.txt — DataDome rotates its cookies on every
         # session, so persisting the latest set keeps future runs warm.
         t = time.perf_counter()
-        _save_cookies(context, cookies_path)
         _mark("save_cookies", t)
         print(f"[ok] saved cookies to {cookies_path}")
 
