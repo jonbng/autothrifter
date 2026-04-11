@@ -18,38 +18,43 @@ export async function listScans(limit = 60): Promise<Scan[]> {
 }
 
 /**
- * Pick a scan to drive the live view. Prefers the most recent scan that has
- * at least one similar product so the UI always has something to show.
+ * Fetch a scan to drive the live view. Returns the scan whose id is passed,
+ * or the most recently-created scan when no id is given. Similar products
+ * are returned in position order, and may be empty — the live view renders
+ * a state-appropriate scene regardless.
  */
-export async function getLiveScan(): Promise<{
+export async function getLiveScan(id?: string): Promise<{
   scan: Scan
   similar: SimilarProduct[]
 } | null> {
-  const { data: candidates, error } = await supabase
-    .from("scans")
-    .select(
-      "id,status,error_message,photos,search_query,title,description,price,category,condition,color,brand,size,material,package_size,model,created_at,updated_at"
-    )
-    .not("title", "is", null)
-    .order("created_at", { ascending: false })
-    .limit(8)
+  const baseSelect =
+    "id,status,error_message,photos,search_query,title,description,price,category,condition,color,brand,size,material,package_size,model,created_at,updated_at"
 
+  const query = id
+    ? supabase.from("scans").select(baseSelect).eq("id", id).limit(1)
+    : supabase
+        .from("scans")
+        .select(baseSelect)
+        .order("created_at", { ascending: false })
+        .limit(1)
+
+  const { data: scans, error } = await query
   if (error) throw new Error(`Failed to fetch live scan: ${error.message}`)
-  if (!candidates || candidates.length === 0) return null
+  if (!scans || scans.length === 0) return null
 
-  for (const scan of candidates as Scan[]) {
-    const { data: similar } = await supabase
-      .from("similar_products")
-      .select("*")
-      .eq("scan_id", scan.id)
-      .order("position", { ascending: true })
-      .limit(12)
-    if (similar && similar.length > 0) {
-      return { scan, similar: similar as SimilarProduct[] }
-    }
+  const scan = scans[0] as Scan
+
+  const { data: similar, error: similarErr } = await supabase
+    .from("similar_products")
+    .select("*")
+    .eq("scan_id", scan.id)
+    .order("position", { ascending: true })
+    .limit(12)
+  if (similarErr) {
+    throw new Error(`Failed to fetch similar products: ${similarErr.message}`)
   }
 
-  return { scan: candidates[0] as Scan, similar: [] }
+  return { scan, similar: (similar ?? []) as SimilarProduct[] }
 }
 
 /** Fetch one scan and its similar products for `/live/[id]`. */
