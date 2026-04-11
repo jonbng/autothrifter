@@ -182,6 +182,67 @@ def _save_cookies(context: BrowserContext, cookies_file: str | Path) -> None:
     Path(cookies_file).write_text(json.dumps(cookies, indent=2))
 
 
+def _safe_goto(
+    page: Page,
+    url: str,
+    *,
+    wait_until: str = "domcontentloaded",
+    max_attempts: int = 3,
+) -> None:
+    """Navigate to ``url``, transparently handling /session-refresh bounces.
+
+    Vinted occasionally answers a request with a redirect through a
+    ``/session-refresh?...`` URL that re-issues DataDome / session cookies
+    and then bounces the browser somewhere — sometimes the intended page,
+    sometimes the domain root. We wait the refresh out, and if it drops us
+    on the wrong page we re-issue the navigation (the session should be
+    fresh by then so the second request usually sticks).
+    """
+
+    def _path_of(u: str) -> str:
+        # Compare origin+path only — query strings and fragments vary.
+        return u.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+
+    target_path = _path_of(url)
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            page.goto(url, wait_until=wait_until)
+        except PWTimeout:
+            # Navigation itself can time out mid-refresh; fall through and
+            # inspect page.url below — we may still have landed usefully.
+            print(f"[warn] goto({url}) timed out on attempt {attempt}")
+
+        # If we land on /session-refresh, wait for the client-side bounce.
+        if "/session-refresh" in page.url:
+            print(f"[info] session-refresh intercept at {page.url}; waiting…")
+            try:
+                page.wait_for_url(
+                    lambda u: "/session-refresh" not in u,
+                    timeout=15000,
+                )
+            except PWTimeout:
+                print("[warn] session-refresh didn't clear in 15s; retrying")
+                continue
+
+        if _path_of(page.url) == target_path:
+            return  # exactly where we asked for
+
+        # Refresh dropped us on some other page (often the domain root).
+        # Try once more — the session should be fresh so the second request
+        # should actually reach the target.
+        print(
+            f"[info] after session-refresh landed at {page.url}; "
+            f"retrying navigation to {url}"
+        )
+        page.wait_for_timeout(random.randint(600, 1400))
+
+    raise RuntimeError(
+        f"failed to reach {url} after {max_attempts} attempts; "
+        f"stuck at {page.url}"
+    )
+
+
 def create_vinted_post(
     title: str,
     description: str,
@@ -251,7 +312,7 @@ def create_vinted_post(
                     f"{cookies_path} not found and headless=True — can't prompt "
                     f"for manual login. Run once headful to create cookies.txt."
                 )
-            page.goto(VINTED_URL, wait_until="domcontentloaded")
+            _safe_goto(page, VINTED_URL)
             print("=" * 60)
             print("[login] No cookies.txt found.")
             print("[login] Log in to Vinted in the browser window that just opened.")
@@ -261,7 +322,7 @@ def create_vinted_post(
             _save_cookies(context, cookies_path)
             print(f"[ok] saved cookies to {cookies_path}")
 
-        page.goto(NEW_ITEM_URL, wait_until="domcontentloaded")
+        _safe_goto(page, NEW_ITEM_URL)
         page.wait_for_selector('[data-testid="title--input"]', timeout=15000)
         print(f"[ok] loaded: {page.url} — title bar: {page.title()}")
         _think(page, 1500, 3000)  # user looks at the page for a beat
@@ -336,7 +397,12 @@ def create_vinted_post(
             print(f"[ok] submitted — now at: {page.url}")
 
         print("[pause] holding window open for 120s before closing…")
+        _save_cookies(context, cookies_path)
+        print(f"[ok] saved cookies to {cookies_path}")
         page.wait_for_timeout(120000)
+
+        # Always refresh cookies.txt — DataDome rotates its cookies on every
+        # session, so persisting the latest set keeps future runs warm.
 
         context.close()
 
@@ -736,7 +802,7 @@ def search_vinted(
 
         search_url = f"{VINTED_URL}/catalog?search_text={quote_plus(query)}"
         t = time.perf_counter()
-        page.goto(search_url, wait_until="domcontentloaded")
+        _safe_goto(page, search_url)
         _mark("page.goto(search)", t)
 
         try:
@@ -797,6 +863,14 @@ def search_vinted(
         _mark("python regex + build results", t)
 
         print(f"[ok] parsed {len(results)} listing(s)")
+
+        # Always refresh cookies.txt — DataDome rotates its cookies on every
+        # session, so persisting the latest set keeps future runs warm.
+        t = time.perf_counter()
+        _save_cookies(context, cookies_path)
+        _mark("save_cookies", t)
+        print(f"[ok] saved cookies to {cookies_path}")
+
         t = time.perf_counter()
         context.close()
         _mark("context.close()", t)
