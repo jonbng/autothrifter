@@ -12,7 +12,6 @@ import {
 import { CameraFeed } from "@/components/camera-feed"
 import { SimilarItems } from "@/components/similar-items"
 import { StepList } from "@/components/step-list"
-import { Card, CardContent } from "@/components/ui/card"
 import { URDFViewer } from "@/components/urdf-viewer"
 import { useRobotJoints } from "@/lib/robot-api"
 import {
@@ -296,7 +295,7 @@ function LiveLeftColumn({
         ref={overlayRef}
         className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background/80 via-background/40 to-transparent pt-24 pb-6 sm:pb-8"
       >
-        <div className="pointer-events-auto px-4 sm:px-6">
+        <div className="pointer-events-auto mx-4 min-w-0 overflow-hidden rounded-xl border border-border/60 bg-background shadow-md sm:mx-6">
           <ProductCard scan={scan} />
         </div>
       </div>
@@ -321,95 +320,98 @@ function ProductCard({ scan }: { scan: Scan }) {
   const visibleDetails = details.filter(([, v]) => Boolean(v)).slice(0, 6)
 
   return (
-    <Card className="overflow-hidden rounded-xl border border-border/60 bg-background shadow-md">
-      <CardContent className="p-0">
-        <div className="flex flex-col sm:flex-row">
-          {/* Image Section */}
-          <div className="relative aspect-[4/5] w-full sm:aspect-square sm:w-48 shrink-0 overflow-hidden bg-muted/30">
-            {scan.photos?.[0] ? (
-              <img
-                src={scan.photos[0]}
-                alt={scan.title ?? "Scanned item"}
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <div className="flex h-full w-full items-center justify-center">
-                <div className="h-8 w-8 rounded-full border border-dashed border-muted-foreground/30" />
+    <div className="flex min-w-0 flex-col sm:flex-row">
+      {/* Image Section */}
+      <div className="w-full min-w-0 shrink-0 p-3 sm:w-auto sm:self-start sm:p-4">
+        <div
+          className={cn(
+            "relative mx-auto w-full min-w-0 max-w-[8rem] overflow-hidden rounded-lg bg-muted/30",
+            /* explicit 4:5 heights — iPad Safari often collapses padding-aspect + abspos img in flex */
+            "h-40 sm:mx-0 sm:max-w-none sm:h-40 sm:w-32 sm:shrink-0 md:h-[11.25rem] md:w-36 lg:h-[12.5rem] lg:w-40 xl:h-60 xl:w-48"
+          )}
+        >
+          {scan.photos?.[0] ? (
+            <img
+              src={scan.photos[0]}
+              alt={scan.title ?? "Scanned item"}
+              className="absolute inset-0 h-full w-full object-cover"
+              decoding="async"
+            />
+          ) : (
+            <div className="absolute inset-0 flex items-center justify-center">
+              <div className="h-8 w-8 rounded-full border border-dashed border-muted-foreground/30" />
+            </div>
+          )}
+
+          {/* Mobile Badge Overlay */}
+          <div className="absolute top-3 left-3 sm:hidden">
+            <span className="rounded-md bg-background/95 px-2 py-1 text-xs font-medium text-foreground shadow-sm backdrop-blur-md">
+              Live Scan
+            </span>
+          </div>
+
+          {/* Price Badge for mobile */}
+          {scan.price && (
+            <div className="absolute bottom-3 right-3 sm:hidden">
+              <div className="rounded-md bg-background/95 px-2.5 py-1 shadow-sm backdrop-blur-md">
+                <span className="text-sm font-medium text-foreground">
+                  {scan.price} DKK
+                </span>
               </div>
-            )}
-            
-            {/* Mobile Badge Overlay */}
-            <div className="absolute top-3 left-3 sm:hidden">
-              <span className="rounded-md bg-background/95 px-2 py-1 text-xs font-medium text-foreground shadow-sm backdrop-blur-md">
-                Live Scan
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Info Section */}
+      <div className="flex min-w-0 flex-1 flex-col p-5">
+        <div className="mb-4 flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="mb-1.5 flex items-center gap-2">
+              <span className="flex h-2 w-2 rounded-full bg-blue-500" />
+              <span className="text-xs font-medium text-muted-foreground">
+                Scanning in progress
               </span>
             </div>
-            
-            {/* Price Badge for mobile */}
-            {scan.price && (
-              <div className="absolute bottom-3 right-3 sm:hidden">
-                <div className="rounded-md bg-background/95 px-2.5 py-1 shadow-sm backdrop-blur-md">
-                  <span className="text-sm font-medium text-foreground">
-                    {scan.price} DKK
-                  </span>
-                </div>
-              </div>
-            )}
+            <h3 className="text-lg font-semibold tracking-tight text-foreground line-clamp-2">
+              {scan.title ?? "Identifying item…"}
+            </h3>
           </div>
 
-          {/* Info Section */}
-          <div className="flex min-w-0 flex-1 flex-col p-5">
-            <div className="mb-4 flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <div className="mb-1.5 flex items-center gap-2">
-                  <span className="flex h-2 w-2 rounded-full bg-blue-500" />
-                  <span className="text-xs font-medium text-muted-foreground">
-                    Scanning in progress
-                  </span>
-                </div>
-                <h3 className="text-lg font-semibold tracking-tight text-foreground line-clamp-2">
-                  {scan.title ?? "Identifying item…"}
-                </h3>
+          {scan.price && (
+            <div className="hidden shrink-0 text-right sm:block">
+              <div className="text-xl font-semibold tracking-tight text-foreground">
+                {scan.price}
               </div>
-              
-              {scan.price && (
-                <div className="hidden shrink-0 text-right sm:block">
-                  <div className="text-xl font-semibold tracking-tight text-foreground">
-                    {scan.price}
-                  </div>
-                  <div className="text-xs text-muted-foreground">DKK</div>
-                </div>
-              )}
+              <div className="text-xs text-muted-foreground">DKK</div>
             </div>
-
-            {/* Clean Details Grid */}
-            {visibleDetails.length > 0 && (
-              <div className="mb-4 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-                {visibleDetails.map(([label, value]) => (
-                  <div key={label} className="min-w-0">
-                    <dt className="text-[11px] font-medium text-muted-foreground">
-                      {label}
-                    </dt>
-                    <dd className="truncate text-sm text-foreground">
-                      {value}
-                    </dd>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Description */}
-            {scan.description && (
-              <div className="mt-auto border-t border-border/50 pt-4">
-                <p className="line-clamp-2 text-sm text-foreground/80">
-                  {scan.description}
-                </p>
-              </div>
-            )}
-          </div>
+          )}
         </div>
-      </CardContent>
-    </Card>
+
+        {/* Clean Details Grid */}
+        {visibleDetails.length > 0 && (
+          <div className="mb-4 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+            {visibleDetails.map(([label, value]) => (
+              <div key={label} className="min-w-0">
+                <dt className="text-[11px] font-medium text-muted-foreground">
+                  {label}
+                </dt>
+                <dd className="truncate text-sm text-foreground">{value}</dd>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Description */}
+        {scan.description && (
+          <div className="mt-auto border-t border-border/50 pt-4">
+            <p className="line-clamp-2 text-sm text-foreground/80">
+              {scan.description}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -423,7 +425,7 @@ function LiveRightColumn({
 }) {
   return (
     <>
-      <div className="space-y-3 px-4 py-4 sm:px-5 sm:py-5">
+      <div className="min-w-0 space-y-3 px-4 py-4 sm:px-5 sm:py-5">
         <PanelHeading
           eyebrow="Market"
           title="Similar products"
@@ -439,14 +441,14 @@ function LiveRightColumn({
         <SimilarItems items={similar} />
       </div>
 
-      <div className="space-y-3 px-4 py-4 sm:px-5 sm:py-5">
+      <div className="min-w-0 space-y-3 px-4 py-4 sm:px-5 sm:py-5">
         <PanelHeading eyebrow="Vision" title="Live camera" />
         <div className="overflow-hidden rounded-xl border border-border/60 bg-black">
           <CameraFeed className="aspect-video w-full object-cover" />
         </div>
       </div>
 
-      <div className="space-y-3 px-4 py-4 sm:px-5 sm:py-5">
+      <div className="min-w-0 space-y-3 px-4 py-4 sm:px-5 sm:py-5">
         <PanelHeading
           eyebrow="Kinematics"
           title="Digital twin"

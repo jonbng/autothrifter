@@ -17,15 +17,14 @@ export function SimilarItems({ items, className }: Props) {
   }
   return (
     <div
-      className={cn(
-        "scrollbar-hide -mx-1 overflow-x-auto overscroll-x-contain px-1 pb-2",
-        className
-      )}
+      className={cn("-mx-4 min-w-0 sm:-mx-5", className)}
     >
-      <div className="grid grid-flow-col grid-rows-2 gap-x-4 gap-y-4 [grid-auto-columns:8.5rem] sm:[grid-auto-columns:9.5rem]">
-        {items.map((item) => (
-          <SimilarItemCard key={item.id} item={item} />
-        ))}
+      <div className="scrollbar-hide overflow-x-auto overscroll-x-contain px-4 pb-2 sm:px-5">
+        <div className="grid grid-flow-col grid-rows-2 gap-x-4 gap-y-4 [grid-auto-columns:8.5rem] sm:[grid-auto-columns:9.5rem]">
+          {items.map((item) => (
+            <SimilarItemCard key={item.id} item={item} />
+          ))}
+        </div>
       </div>
     </div>
   )
