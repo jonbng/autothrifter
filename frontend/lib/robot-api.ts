@@ -81,3 +81,111 @@ export function useRobotApiUrl(): UseRobotApiUrlResult {
 
   return { url, loaded, forced: Boolean(ENV_URL), setUrl, clearUrl }
 }
+
+// ---------------------------------------------------------------------------
+// Robot joint streaming
+// ---------------------------------------------------------------------------
+
+export type JointPositions = Record<string, number>
+
+export type RobotJointState = {
+  /** Latest joint positions keyed by motor name (joint_1, …, gripper). */
+  positions: JointPositions
+  /** Connection state of the underlying EventSource. */
+  status: "idle" | "connecting" | "live" | "error"
+  /** Error string from the API (or null while healthy). */
+  error: string | null
+  /** Epoch seconds for the most recent update (server clock). */
+  updatedAt: number | null
+}
+
+/**
+ * Subscribe to `/robot/joints/stream` as an SSE feed.
+ *
+ * Reconnects automatically when the robot API URL changes. Returns the most
+ * recent positions so consumers can drive a URDF viewer, widgets, etc.
+ */
+export function useRobotJoints(): RobotJointState {
+  const { url: robotApiUrl, loaded } = useRobotApiUrl()
+  const [positions, setPositions] = useState<JointPositions>({})
+  const [status, setStatus] = useState<RobotJointState["status"]>("idle")
+  const [error, setError] = useState<string | null>(null)
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!loaded) return
+    if (!robotApiUrl) {
+      setStatus("idle")
+      setPositions({})
+      setError(null)
+      setUpdatedAt(null)
+      return
+    }
+
+    const base = robotApiUrl.replace(/\/$/, "")
+    const streamUrl = `${base}/robot/joints/stream`
+
+    setStatus("connecting")
+    setError(null)
+
+    const source = new EventSource(streamUrl)
+
+    source.onopen = () => {
+      setStatus("connecting")
+    }
+
+    source.onmessage = (ev) => {
+      try {
+        const payload = JSON.parse(ev.data) as {
+          id?: number
+          updated_at?: number
+          positions?: JointPositions
+          error?: string
+        }
+        if (payload.error) {
+          setError(payload.error)
+          setStatus("error")
+          return
+        }
+        if (payload.positions) {
+          setPositions(payload.positions)
+          setStatus("live")
+          setError(null)
+          if (typeof payload.updated_at === "number") {
+            setUpdatedAt(payload.updated_at)
+          }
+        }
+      } catch {
+        // Malformed payload — drop it silently; next tick will overwrite.
+      }
+    }
+
+    source.addEventListener("error", (ev) => {
+      // The server-sent "error" event (named) carries a JSON body. The
+      // generic onerror handler below catches network-level failures and
+      // doesn't have a `data` field — bail if that's what this is.
+      const data = (ev as MessageEvent).data
+      if (typeof data === "string" && data.length > 0) {
+        try {
+          const payload = JSON.parse(data) as { error?: string }
+          if (payload.error) setError(payload.error)
+        } catch {
+          setError(data)
+        }
+      }
+      setStatus("error")
+    })
+
+    source.onerror = () => {
+      // EventSource will try to reconnect on its own; just surface the
+      // state. Don't close — closing would disable the auto-retry.
+      setStatus("error")
+    }
+
+    return () => {
+      source.close()
+    }
+  }, [loaded, robotApiUrl])
+
+  return { positions, status, error, updatedAt }
+}

@@ -11,11 +11,45 @@ type Props = {
   url: string
   /** Up axis of the URDF. Defaults to "Z" which matches most ROS URDFs. */
   up?: "Y" | "Z"
+  /**
+   * Live joint positions keyed by the lerobot motor name (joint_1 … joint_6,
+   * gripper). The viewer maps these onto the URDF's joint names (joint1 …,
+   * gripper_left, gripper_right) and applies them each time the map changes.
+   */
+  jointPositions?: Record<string, number>
   className?: string
 }
 
-export function URDFViewer({ url, up = "Z", className }: Props) {
+/** Prismatic gripper travel in meters: see urdf `gripper_left` limits. */
+const GRIPPER_TRAVEL = 0.045
+
+/**
+ * Map lerobot motor readings onto the URDF joint value dict.
+ *
+ * Motor names use an underscore (`joint_1`); the URDF drops it (`joint1`).
+ * The gripper.pos is normalized 0 (open) -> 1 (closed) and has to drive two
+ * symmetric prismatic joints in the URDF.
+ */
+function mapMotorsToUrdf(
+  positions: Record<string, number>
+): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (let i = 1; i <= 6; i++) {
+    const motor = `joint_${i}`
+    if (motor in positions) out[`joint${i}`] = positions[motor]
+  }
+  if ("gripper" in positions) {
+    const normalized = Math.max(0, Math.min(1, positions.gripper))
+    const travel = -GRIPPER_TRAVEL * normalized
+    out.gripper_left = travel
+    out.gripper_right = travel
+  }
+  return out
+}
+
+export function URDFViewer({ url, up = "Z", jointPositions, className }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const robotRef = useRef<URDFRobot | null>(null)
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [error, setError] = useState<string | null>(null)
 
@@ -119,6 +153,7 @@ export function URDFViewer({ url, up = "Z", className }: Props) {
       (result) => {
         if (cancelled) return
         robot = result
+        robotRef.current = robot
         robot.traverse((child) => {
           child.castShadow = true
           child.receiveShadow = true
@@ -186,6 +221,7 @@ export function URDFViewer({ url, up = "Z", className }: Props) {
       resizeObserver.disconnect()
       controls.dispose()
       if (robot) scene.remove(robot)
+      robotRef.current = null
       scene.traverse((obj) => {
         if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry?.dispose()
         const mat = (obj as THREE.Mesh).material
@@ -198,6 +234,23 @@ export function URDFViewer({ url, up = "Z", className }: Props) {
       }
     }
   }, [url, up])
+
+  // Apply live joint positions whenever they change. This runs independently
+  // from the scene-setup effect above so a 50Hz joint stream doesn't tear
+  // down and rebuild the Three.js scene on every tick.
+  useEffect(() => {
+    const robot = robotRef.current
+    if (!robot || !jointPositions) return
+    if (status !== "ready") return
+    const urdfValues = mapMotorsToUrdf(jointPositions)
+    // Only forward joint names the URDF actually knows — unknown entries
+    // would trigger a noisy warning inside urdf-loader on every tick.
+    const filtered: Record<string, number> = {}
+    for (const [name, value] of Object.entries(urdfValues)) {
+      if (robot.joints[name]) filtered[name] = value
+    }
+    robot.setJointValues(filtered)
+  }, [jointPositions, status])
 
   return (
     <div className={className ?? "relative h-full w-full"}>
