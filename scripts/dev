@@ -52,13 +52,21 @@ async def spawn(argv: list[str], cwd: Path) -> asyncio.subprocess.Process:
 
 
 async def main() -> int:
-    api = await spawn(
-        [
-            "uv", "run", "fastapi", "dev", "main.py",
-            "--host", API_HOST, "--port", API_PORT,
-        ],
-        REPO_ROOT,
-    )
+    # Keep the reloader out of frontend/ and other big trees. uvicorn's
+    # FileFilter stores exclude dirs as given and compares against
+    # `path.parents` (which is absolute), so relative exclude paths silently
+    # fail to match — pass absolute paths.
+    exclude_dirs = [REPO_ROOT / "frontend", REPO_ROOT / ".venv", REPO_ROOT / ".git"]
+    api_argv = [
+        "uv", "run", "uvicorn", "main:app",
+        "--reload",
+        "--reload-dir", str(REPO_ROOT),
+        "--host", API_HOST,
+        "--port", API_PORT,
+    ]
+    for d in exclude_dirs:
+        api_argv.extend(["--reload-exclude", str(d)])
+    api = await spawn(api_argv, REPO_ROOT)
     web = await spawn(
         ["bun", "run", "dev", "--port", WEB_PORT],
         REPO_ROOT / "frontend",
