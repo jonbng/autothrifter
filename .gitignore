@@ -7,3 +7,4 @@ __pycache__/
 # Env
 .env
 .env.local
+cookies.txt
