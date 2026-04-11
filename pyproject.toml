@@ -1,0 +1,8 @@
+[project]
+name = "autothrifter"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi[standard]>=0.135.3",
+]
