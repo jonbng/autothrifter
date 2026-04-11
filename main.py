@@ -243,10 +243,6 @@ async def camera_snapshot():
 
 _ROBOT_PORT = os.environ.get("ROBOT_PORT", "/dev/ttyACM0")
 _ROBOT_POLL_HZ = float(os.environ.get("ROBOT_POLL_HZ", "50"))
-# Read-only by default so connecting the API doesn't accidentally command
-# the arm. Flip to "0" (or any falsy value) if you want to keep motors
-# enabled for teleop / send_action.
-_ROBOT_READ_ONLY = os.environ.get("ROBOT_READ_ONLY", "1") not in ("0", "false", "False", "")
 
 
 class _RobotBroadcaster:
@@ -293,17 +289,29 @@ class _RobotBroadcaster:
     def _connect_follower(self):
         # Lazy import so the API still boots even if lerobot isn't installed
         # yet (e.g. fresh checkout without `uv sync`).
+        import serial  # type: ignore[import-not-found]
+
         from lerobot_robot_trlc_dk1.follower import DK1Follower, DK1FollowerConfig
+        from lerobot_robot_trlc_dk1.motors.DM_Control_Python.DM_CAN import MotorControl
 
         config = DK1FollowerConfig(port=self._port)
         follower = DK1Follower(config)
-        follower.connect()
 
-        if _ROBOT_READ_ONLY:
-            # Match examples/follower_read_position.py: after configure() we
-            # drop torque on every motor so reading positions is purely passive.
-            for motor in follower.motors.values():
-                follower.control.disable(motor)
+        # Read-only connect: open the serial bus and register the motors in
+        # the MotorControl lookup map, but skip DK1Follower.connect() /
+        # configure() entirely. configure() enables every motor, switches
+        # them into POS_VEL, and actively drives the gripper until torque
+        # clamps — none of which should happen when we just want to stream
+        # joint readings. addMotor() is a pure-Python dict update, so this
+        # never commands the hardware.
+        follower.serial_device = serial.Serial(self._port, 921600, timeout=0.5)
+        # Give the USB/serial converter a moment to settle, matching the
+        # delay in DK1Follower.connect().
+        time.sleep(0.5)
+        follower.control = MotorControl(follower.serial_device)
+        for motor in follower.motors.values():
+            follower.control.addMotor(motor)
+        follower.bus_connected = True
 
         return follower
 

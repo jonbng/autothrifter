@@ -243,11 +243,13 @@ export function URDFViewer({ url, up = "Z", jointPositions, className }: Props) 
     if (!robot || !jointPositions) return
     if (status !== "ready") return
     const urdfValues = mapMotorsToUrdf(jointPositions)
+    // Only forward joint names the URDF actually knows — unknown entries
+    // would trigger a noisy warning inside urdf-loader on every tick.
+    const filtered: Record<string, number> = {}
     for (const [name, value] of Object.entries(urdfValues)) {
-      if (robot.joints?.[name]) {
-        robot.setJointValue(name, value)
-      }
+      if (robot.joints[name]) filtered[name] = value
     }
+    robot.setJointValues(filtered)
   }, [jointPositions, status])
 
   return (
