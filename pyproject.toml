@@ -10,4 +10,8 @@ dependencies = [
     "openai>=1.54.0",
     "opencv-python>=4.10.0",
     "supabase>=2.28.3",
+    "lerobot_robot_trlc_dk1",
 ]
+
+[tool.uv.sources]
+lerobot_robot_trlc_dk1 = { path = "trlc-dk1", editable = true }

@@ -1,4 +1,6 @@
 import asyncio
+import json
+import logging
 import os
 import threading
 import time
@@ -15,14 +17,17 @@ from supabase import AsyncClient, acreate_client
 
 load_dotenv()
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Camera is started lazily on first request; nothing to warm up here.
+    # Camera and robot are started lazily on first request.
     try:
         yield
     finally:
         _camera.stop()
+        _robot.stop()
 
 
 app = FastAPI(title="autothrifter", lifespan=lifespan)
@@ -225,3 +230,226 @@ async def camera_snapshot():
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return Response(content=frame, media_type="image/jpeg")
+
+
+# ---------------------------------------------------------------------------
+# Robot joint streaming
+# ---------------------------------------------------------------------------
+#
+# Owns a DK1Follower over serial, polls joint positions in a background
+# thread, and publishes the latest snapshot via a condition variable. This
+# mirrors the camera broadcaster: one owner, many subscribers, drop-latest
+# semantics for slow consumers.
+
+_ROBOT_PORT = os.environ.get("ROBOT_PORT", "/dev/ttyACM0")
+_ROBOT_POLL_HZ = float(os.environ.get("ROBOT_POLL_HZ", "50"))
+# Read-only by default so connecting the API doesn't accidentally command
+# the arm. Flip to "0" (or any falsy value) if you want to keep motors
+# enabled for teleop / send_action.
+_ROBOT_READ_ONLY = os.environ.get("ROBOT_READ_ONLY", "1") not in ("0", "false", "False", "")
+
+
+class _RobotBroadcaster:
+    """Owns a DK1Follower and publishes the latest joint positions."""
+
+    def __init__(self, port: str) -> None:
+        self._port = port
+        self._lock = threading.Lock()
+        self._condition = threading.Condition(self._lock)
+        self._state: dict[str, float] | None = None
+        self._state_id = 0
+        self._updated_at: float = 0.0
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._error: str | None = None
+        self._follower = None  # lerobot DK1Follower, lazy-imported
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._error = None
+            self._thread = threading.Thread(
+                target=self._run, name="robot-poll", daemon=True
+            )
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread:
+            thread.join(timeout=2.0)
+        self._thread = None
+        follower = self._follower
+        self._follower = None
+        if follower is not None:
+            try:
+                if follower.is_connected:
+                    follower.disconnect()
+            except Exception:  # noqa: BLE001 — best effort teardown
+                logger.exception("error disconnecting robot follower")
+
+    def _connect_follower(self):
+        # Lazy import so the API still boots even if lerobot isn't installed
+        # yet (e.g. fresh checkout without `uv sync`).
+        from lerobot_robot_trlc_dk1.follower import DK1Follower, DK1FollowerConfig
+
+        config = DK1FollowerConfig(port=self._port)
+        follower = DK1Follower(config)
+        follower.connect()
+
+        if _ROBOT_READ_ONLY:
+            # Match examples/follower_read_position.py: after configure() we
+            # drop torque on every motor so reading positions is purely passive.
+            for motor in follower.motors.values():
+                follower.control.disable(motor)
+
+        return follower
+
+    def _run(self) -> None:
+        try:
+            self._follower = self._connect_follower()
+        except Exception as exc:  # noqa: BLE001 — surface connect errors to clients
+            logger.exception("robot follower connect failed")
+            with self._condition:
+                self._error = f"robot connect failed: {exc}"
+                self._condition.notify_all()
+            return
+
+        period = 1.0 / max(_ROBOT_POLL_HZ, 1.0)
+        try:
+            while not self._stop.is_set():
+                loop_start = time.perf_counter()
+                try:
+                    obs = self._follower.get_observation()
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("robot get_observation failed")
+                    with self._condition:
+                        self._error = f"robot read failed: {exc}"
+                        self._condition.notify_all()
+                    return
+
+                # Only forward scalar joint readings — skip any camera frames
+                # that a future config might attach to the observation dict.
+                positions = {
+                    key.removesuffix(".pos"): float(val)
+                    for key, val in obs.items()
+                    if key.endswith(".pos")
+                }
+
+                with self._condition:
+                    self._state = positions
+                    self._state_id += 1
+                    self._updated_at = time.time()
+                    self._condition.notify_all()
+
+                elapsed = time.perf_counter() - loop_start
+                remaining = period - elapsed
+                if remaining > 0:
+                    self._stop.wait(timeout=remaining)
+        finally:
+            follower = self._follower
+            self._follower = None
+            if follower is not None:
+                try:
+                    if follower.is_connected:
+                        follower.disconnect()
+                except Exception:  # noqa: BLE001
+                    logger.exception("error disconnecting robot follower")
+            with self._condition:
+                self._condition.notify_all()
+
+    def snapshot(self, timeout: float = 3.0) -> dict:
+        self.start()
+        deadline = time.monotonic() + timeout
+        with self._condition:
+            while self._state is None:
+                if self._error:
+                    raise RuntimeError(self._error)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("no robot state available")
+                self._condition.wait(timeout=remaining)
+            return {
+                "positions": dict(self._state),
+                "updated_at": self._updated_at,
+                "id": self._state_id,
+            }
+
+    def updates(self):
+        """Yield (state_id, positions, updated_at) tuples as new readings arrive."""
+        self.start()
+        last_id = 0
+        while True:
+            with self._condition:
+                while self._state_id == last_id and not self._stop.is_set():
+                    if self._error:
+                        raise RuntimeError(self._error)
+                    self._condition.wait(timeout=1.0)
+                if self._stop.is_set() or self._state is None:
+                    return
+                last_id = self._state_id
+                state = dict(self._state)
+                updated_at = self._updated_at
+            yield last_id, state, updated_at
+
+
+_robot = _RobotBroadcaster(_ROBOT_PORT)
+
+
+@app.get("/robot/joints")
+async def robot_joints_snapshot():
+    """Single joint-position snapshot."""
+    try:
+        state = await asyncio.to_thread(_robot.snapshot)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return state
+
+
+async def _robot_sse_generator():
+    """Server-sent events stream of joint positions."""
+    updates = _robot.updates()
+    try:
+        # Emit a comment line immediately so proxies flush headers and the
+        # browser's EventSource transitions to OPEN without waiting on the
+        # first real reading (which can take a second while the follower
+        # runs its gripper calibration on connect).
+        yield b": connected\n\n"
+        while True:
+            try:
+                item = await asyncio.to_thread(next, updates, None)
+            except RuntimeError as exc:
+                # Surface connect/read errors to the client, then close.
+                payload = json.dumps({"error": str(exc)}).encode()
+                yield b"event: error\ndata: " + payload + b"\n\n"
+                return
+            if item is None:
+                return
+            state_id, positions, updated_at = item
+            payload = json.dumps(
+                {"id": state_id, "updated_at": updated_at, "positions": positions}
+            ).encode()
+            yield b"data: " + payload + b"\n\n"
+    finally:
+        updates.close()
+
+
+@app.get("/robot/joints/stream")
+async def robot_joints_stream():
+    """Live SSE stream of joint positions.
+
+    Consume via `new EventSource("…/robot/joints/stream")` in the browser.
+    Each event carries a JSON payload `{id, updated_at, positions: {joint_1: ...}}`.
+    """
+    return StreamingResponse(
+        _robot_sse_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+        },
+    )
