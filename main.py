@@ -244,6 +244,21 @@ async def camera_snapshot():
 _ROBOT_PORT = os.environ.get("ROBOT_PORT", "/dev/ttyACM0")
 _ROBOT_POLL_HZ = float(os.environ.get("ROBOT_POLL_HZ", "50"))
 
+# Temporarily disable the serial connection to the real robot. While this is
+# True, the broadcaster publishes zeroed joint positions on the normal poll
+# cadence so the SSE stream still works end-to-end. Flip back to False (or
+# delete this constant and the guarded branch below) to re-enable hardware.
+_ROBOT_MOCK = True
+_MOCK_JOINT_POSITIONS: dict[str, float] = {
+    "joint_1": 0.0,
+    "joint_2": 0.0,
+    "joint_3": 0.0,
+    "joint_4": 0.0,
+    "joint_5": 0.0,
+    "joint_6": 0.0,
+    "gripper": 0.0,
+}
+
 
 class _RobotBroadcaster:
     """Owns a DK1Follower and publishes the latest joint positions."""
@@ -316,35 +331,40 @@ class _RobotBroadcaster:
         return follower
 
     def _run(self) -> None:
-        try:
-            self._follower = self._connect_follower()
-        except Exception as exc:  # noqa: BLE001 — surface connect errors to clients
-            logger.exception("robot follower connect failed")
-            with self._condition:
-                self._error = f"robot connect failed: {exc}"
-                self._condition.notify_all()
-            return
+        if not _ROBOT_MOCK:
+            try:
+                self._follower = self._connect_follower()
+            except Exception as exc:  # noqa: BLE001 — surface connect errors to clients
+                logger.exception("robot follower connect failed")
+                with self._condition:
+                    self._error = f"robot connect failed: {exc}"
+                    self._condition.notify_all()
+                return
 
         period = 1.0 / max(_ROBOT_POLL_HZ, 1.0)
         try:
             while not self._stop.is_set():
                 loop_start = time.perf_counter()
-                try:
-                    obs = self._follower.get_observation()
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("robot get_observation failed")
-                    with self._condition:
-                        self._error = f"robot read failed: {exc}"
-                        self._condition.notify_all()
-                    return
 
-                # Only forward scalar joint readings — skip any camera frames
-                # that a future config might attach to the observation dict.
-                positions = {
-                    key.removesuffix(".pos"): float(val)
-                    for key, val in obs.items()
-                    if key.endswith(".pos")
-                }
+                if _ROBOT_MOCK:
+                    positions = dict(_MOCK_JOINT_POSITIONS)
+                else:
+                    try:
+                        obs = self._follower.get_observation()
+                    except Exception as exc:  # noqa: BLE001
+                        logger.exception("robot get_observation failed")
+                        with self._condition:
+                            self._error = f"robot read failed: {exc}"
+                            self._condition.notify_all()
+                        return
+
+                    # Only forward scalar joint readings — skip any camera frames
+                    # that a future config might attach to the observation dict.
+                    positions = {
+                        key.removesuffix(".pos"): float(val)
+                        for key, val in obs.items()
+                        if key.endswith(".pos")
+                    }
 
                 with self._condition:
                     self._state = positions
