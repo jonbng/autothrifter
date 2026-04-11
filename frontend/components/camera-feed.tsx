@@ -1,0 +1,102 @@
+"use client"
+
+import { useEffect, useMemo, useState } from "react"
+
+import { useRobotApiUrl } from "@/lib/robot-api"
+
+type Props = {
+  /** Optional CSS class applied to the outer container. */
+  className?: string
+  /** Path suffix on the robot API to hit. */
+  path?: string
+}
+
+type Status = "idle" | "loading" | "live" | "error"
+
+/**
+ * Live MJPEG camera feed from the robot's FastAPI backend.
+ *
+ * The browser natively plays `multipart/x-mixed-replace` inside an <img>, so
+ * we just point the src at `${robotApiUrl}${path}`. A cache-busting query
+ * param forces a fresh connection when the URL changes or the user retries.
+ */
+export function CameraFeed({ className, path = "/camera/stream" }: Props) {
+  const { url: robotApiUrl, loaded } = useRobotApiUrl()
+  const [status, setStatus] = useState<Status>("idle")
+  const [nonce, setNonce] = useState(0)
+
+  const streamUrl = useMemo(() => {
+    if (!robotApiUrl) return null
+    // Strip a trailing slash so we don't end up with `//camera/stream`.
+    const base = robotApiUrl.replace(/\/$/, "")
+    return `${base}${path}?t=${nonce}`
+  }, [robotApiUrl, path, nonce])
+
+  // Reset to loading whenever we switch to a new stream URL.
+  useEffect(() => {
+    if (streamUrl) setStatus("loading")
+    else setStatus("idle")
+  }, [streamUrl])
+
+  if (!loaded) return null
+
+  return (
+    <div
+      className={
+        "bg-muted/40 text-muted-foreground relative flex min-h-0 items-center justify-center overflow-hidden " +
+        (className ?? "")
+      }
+    >
+      {!robotApiUrl && (
+        <p className="px-4 text-center text-xs">
+          Set the robot API URL to see the live camera feed.
+        </p>
+      )}
+
+      {streamUrl && (
+        <>
+          {/* The img element itself is always mounted so onLoad/onError fire.
+              We only hide it visually while we're waiting on the first frame. */}
+          <img
+            key={streamUrl}
+            src={streamUrl}
+            alt="Live camera feed"
+            className={
+              "h-full w-full object-contain transition-opacity " +
+              (status === "live" ? "opacity-100" : "opacity-0")
+            }
+            onLoad={() => setStatus("live")}
+            onError={() => setStatus("error")}
+          />
+
+          {status === "loading" && (
+            <p className="absolute text-xs">Connecting to camera…</p>
+          )}
+
+          {status === "error" && (
+            <div className="absolute flex flex-col items-center gap-2 px-4 text-center">
+              <p className="text-xs">
+                Couldn&rsquo;t reach the camera stream. Check that the API is
+                running and CORS is allowed.
+              </p>
+              <button
+                type="button"
+                className="border-border hover:bg-accent rounded-md border px-2 py-1 text-xs"
+                onClick={() => setNonce((n) => n + 1)}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {status === "live" && (
+            <div className="absolute top-2 left-2 flex items-center gap-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-medium tracking-wide text-white uppercase">
+              <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
+              Live
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
