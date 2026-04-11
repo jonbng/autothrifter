@@ -20,7 +20,7 @@ export function SimilarItems({ items, className }: Props) {
       className={cn("-mx-4 min-w-0 sm:-mx-5", className)}
     >
       <div className="scrollbar-hide overflow-x-auto overscroll-x-contain px-4 pb-2 sm:px-5">
-        <div className="grid grid-flow-col grid-rows-2 gap-x-4 gap-y-4 [grid-auto-columns:8.5rem] sm:[grid-auto-columns:9.5rem]">
+        <div className="grid grid-flow-col grid-rows-2 gap-x-3 gap-y-3 [grid-auto-columns:6.25rem] sm:[grid-auto-columns:7rem]">
           {items.map((item) => (
             <SimilarItemCard key={item.id} item={item} />
           ))}
