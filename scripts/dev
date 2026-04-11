@@ -17,8 +17,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-API_HOST = os.environ.get("API_HOST", "127.0.0.1")
+API_HOST = os.environ.get("API_HOST", "0.0.0.0")
 API_PORT = os.environ.get("API_PORT", "8000")
+WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")
 WEB_PORT = os.environ.get("WEB_PORT", "3000")
 
 CYAN = "\033[36m"
@@ -68,7 +69,7 @@ async def main() -> int:
         api_argv.extend(["--reload-exclude", str(d)])
     api = await spawn(api_argv, REPO_ROOT)
     web = await spawn(
-        ["bun", "run", "dev", "--port", WEB_PORT],
+        ["bun", "run", "dev", "--hostname", WEB_HOST, "--port", WEB_PORT],
         REPO_ROOT / "frontend",
     )
     children = [("api", CYAN, api), ("web", MAGENTA, web)]
