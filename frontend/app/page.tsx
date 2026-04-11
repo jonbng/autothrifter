@@ -1,3 +1,4 @@
+import { AppHeader } from "@/components/app-header"
 import { ScanCard } from "@/components/scan-card"
 import { listScans } from "@/lib/scan-data"
 import type { Scan } from "@/lib/scans"
@@ -13,24 +14,16 @@ export default async function OverviewPage() {
 
   return (
     <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <header className="flex flex-col gap-6 border-b px-6 py-8">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">
-              Scanned items
-            </h1>
-            <p className="text-muted-foreground mt-1 text-sm">
-              Everything the robot has picked up, photographed, and listed.
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-right sm:grid-cols-4">
+      <AppHeader
+        trailing={
+          <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-right sm:grid-cols-4 sm:gap-x-6">
             <Stat label="Total" value={stats.total} />
             <Stat label="Listed" value={stats.posted} tone="emerald" />
             <Stat label="In flight" value={stats.inFlight} tone="amber" />
             <Stat label="Failed" value={stats.failed} tone="red" />
           </div>
-        </div>
-      </header>
+        }
+      />
 
       {scans.length === 0 ? (
         <EmptyState />
@@ -64,7 +57,7 @@ function Stat({
           : "text-foreground"
   return (
     <div>
-      <div className={`text-2xl font-semibold tabular-nums ${toneClass}`}>
+      <div className={`text-lg font-semibold tabular-nums sm:text-xl ${toneClass}`}>
         {value}
       </div>
       <div className="text-muted-foreground text-[10px] font-medium tracking-wide uppercase">

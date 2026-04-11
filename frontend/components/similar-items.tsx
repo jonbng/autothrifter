@@ -10,28 +10,19 @@ type Props = {
 export function SimilarItems({ items, className }: Props) {
   if (items.length === 0) {
     return (
-      <div className={cn("text-muted-foreground text-xs", className)}>
+      <div className={cn("text-muted-foreground flex h-32 items-center justify-center text-sm font-medium italic", className)}>
         Comparables will appear here once the robot starts searching.
       </div>
     )
   }
-  const avg = averagePrice(items)
   return (
-    <div className={cn("flex flex-col gap-3", className)}>
-      <div className="flex items-baseline justify-between text-[11px]">
-        <span className="text-muted-foreground uppercase tracking-wide">
-          {items.length} comparables
-        </span>
-        {avg != null && (
-          <span className="text-muted-foreground tabular-nums">
-            avg&nbsp;
-            <span className="text-foreground font-medium">
-              {avg.toFixed(0)} DKK
-            </span>
-          </span>
-        )}
-      </div>
-      <div className="grid grid-cols-2 gap-2">
+    <div
+      className={cn(
+        "scrollbar-hide -mx-1 overflow-x-auto overscroll-x-contain px-1 pb-2",
+        className
+      )}
+    >
+      <div className="grid grid-flow-col grid-rows-2 gap-x-4 gap-y-4 [grid-auto-columns:8.5rem] sm:[grid-auto-columns:9.5rem]">
         {items.map((item) => (
           <SimilarItemCard key={item.id} item={item} />
         ))}
@@ -46,44 +37,39 @@ function SimilarItemCard({ item }: { item: SimilarProduct }) {
       href={item.url}
       target="_blank"
       rel="noreferrer"
-      className="group ring-border/60 hover:ring-foreground/30 flex flex-col overflow-hidden rounded-md ring-1 transition-all"
+      className="group relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
     >
-      {item.image_url ? (
-        <img
-          src={item.image_url}
-          alt={item.title}
-          className="aspect-[3/4] w-full object-cover transition-transform group-hover:scale-[1.03]"
-        />
-      ) : (
-        <div className="bg-muted aspect-[3/4] w-full" />
-      )}
-      <div className="flex flex-col gap-0.5 p-2">
-        <div className="flex items-baseline justify-between gap-2">
-          <span className="text-xs font-semibold tabular-nums">
+      <div className="relative aspect-[4/5] w-full shrink-0 overflow-hidden rounded-lg bg-muted">
+        {item.image_url ? (
+          <img
+            src={item.image_url}
+            alt={item.title}
+            className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"
+          />
+        ) : (
+          <div className="bg-muted h-full w-full" />
+        )}
+        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/20 to-transparent p-2 opacity-0 transition-opacity group-hover:opacity-100">
+          <span className="text-[9px] font-bold tracking-wider text-white uppercase">
+            View Listing
+          </span>
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-1 pt-2">
+        <div className="flex items-baseline justify-between gap-1">
+          <span className="text-foreground text-sm font-extrabold tracking-tight">
             {formatPrice(item.price_amount, item.price_currency)}
           </span>
-          {item.brand && (
-            <span className="text-muted-foreground truncate text-[10px]">
-              {item.brand}
-            </span>
-          )}
         </div>
-        <span className="text-muted-foreground line-clamp-1 text-[10px]">
+        {item.brand && (
+          <span className="text-muted-foreground line-clamp-1 text-[10px] font-bold uppercase tracking-tight">
+            {item.brand}
+          </span>
+        )}
+        <span className="text-muted-foreground line-clamp-1 text-[10px] font-medium italic opacity-70">
           {item.condition ?? item.size ?? "—"}
         </span>
       </div>
     </a>
   )
-}
-
-function averagePrice(items: SimilarProduct[]): number | null {
-  const nums = items
-    .map((i) =>
-      typeof i.price_amount === "string"
-        ? Number(i.price_amount)
-        : i.price_amount
-    )
-    .filter((n): n is number => typeof n === "number" && Number.isFinite(n))
-  if (nums.length === 0) return null
-  return nums.reduce((a, b) => a + b, 0) / nums.length
 }

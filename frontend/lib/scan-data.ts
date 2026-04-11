@@ -51,3 +51,31 @@ export async function getLiveScan(): Promise<{
 
   return { scan: candidates[0] as Scan, similar: [] }
 }
+
+/** Fetch one scan and its similar products for `/live/[id]`. */
+export async function getScanWithSimilarById(
+  scanId: string
+): Promise<{ scan: Scan; similar: SimilarProduct[] } | null> {
+  const { data: scanRow, error } = await supabase
+    .from("scans")
+    .select(
+      "id,status,error_message,photos,search_query,title,description,price,category,condition,color,brand,size,material,package_size,model,created_at,updated_at"
+    )
+    .eq("id", scanId)
+    .maybeSingle()
+
+  if (error) throw new Error(`Failed to fetch scan: ${error.message}`)
+  if (!scanRow) return null
+
+  const { data: similar } = await supabase
+    .from("similar_products")
+    .select("*")
+    .eq("scan_id", scanId)
+    .order("position", { ascending: true })
+    .limit(12)
+
+  return {
+    scan: scanRow as Scan,
+    similar: (similar ?? []) as SimilarProduct[],
+  }
+}

@@ -1,4 +1,6 @@
-import { LiveTaskPanel } from "@/components/live-task-panel"
+import { redirect } from "next/navigation"
+
+import { AppHeader } from "@/components/app-header"
 import { RobotApiSettings } from "@/components/robot-api-settings"
 import { getLiveScan } from "@/lib/scan-data"
 
@@ -11,15 +13,7 @@ export default async function LivePage() {
   if (!live) {
     return (
       <main className="flex flex-1 flex-col">
-        <header className="flex items-center justify-between gap-4 border-b px-6 py-3">
-          <div>
-            <h1 className="text-sm font-semibold">Live view</h1>
-            <p className="text-muted-foreground text-xs">
-              Watching the robot work in real time.
-            </p>
-          </div>
-          <RobotApiSettings />
-        </header>
+        <AppHeader trailing={<RobotApiSettings />} />
         <div className="text-muted-foreground flex flex-1 items-center justify-center px-6 text-center text-sm">
           No scans in the database yet — start a scan to see the live view.
         </div>
@@ -27,18 +21,5 @@ export default async function LivePage() {
     )
   }
 
-  return (
-    <main className="flex min-h-0 flex-1 flex-col">
-      <header className="flex items-center justify-between gap-4 border-b px-6 py-3">
-        <div className="min-w-0">
-          <h1 className="text-sm font-semibold">Live view</h1>
-          <p className="text-muted-foreground text-xs">
-            Mock pipeline cycling through a real scan and its comparables.
-          </p>
-        </div>
-        <RobotApiSettings />
-      </header>
-      <LiveTaskPanel scan={live.scan} similar={live.similar} />
-    </main>
-  )
+  redirect(`/live/${live.scan.id}`)
 }

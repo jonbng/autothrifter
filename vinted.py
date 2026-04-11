@@ -7,7 +7,7 @@ import random
 import re
 import time
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 from patchright.sync_api import BrowserContext, Page, TimeoutError as PWTimeout, sync_playwright
 
@@ -15,7 +15,7 @@ VINTED_URL = "https://www.vinted.dk"
 NEW_ITEM_URL = f"{VINTED_URL}/items/new"
 
 
-def _think(page: Page, min_ms: int = 600, max_ms: int = 1600) -> None:
+def _think(page: Page, min_ms: int = 300, max_ms: int = 800) -> None:
     """Random think-pause between user actions."""
     page.wait_for_timeout(random.randint(min_ms, max_ms))
 
@@ -120,7 +120,7 @@ def _human_move(page: Page, target_x: float, target_y: float) -> None:
         page.mouse.move(x, y)
         # Per-step dwell: faster in the middle, slower at ends
         speed_factor = math.sin(t * math.pi)  # 0 → 1 → 0
-        dwell_ms = int(6 + (1 - speed_factor) * 14)  # 6-20ms
+        dwell_ms = int(3 + (1 - speed_factor) * 7)  # 3-10ms
         page.wait_for_timeout(dwell_ms)
 
     _CURSOR["x"], _CURSOR["y"] = target_x, target_y
@@ -143,9 +143,9 @@ def _human_click(page: Page, locator, *, click_timeout: int = 5000) -> None:
     target_x = box["x"] + box["width"] * random.uniform(0.3, 0.7)
     target_y = box["y"] + box["height"] * random.uniform(0.3, 0.7)
     _human_move(page, target_x, target_y)
-    page.wait_for_timeout(random.randint(40, 120))  # hand resting on target
+    page.wait_for_timeout(random.randint(20, 60))  # hand resting on target
     page.mouse.down()
-    page.wait_for_timeout(random.randint(35, 95))  # click hold
+    page.wait_for_timeout(random.randint(17, 47))  # click hold
     page.mouse.up()
 
 
@@ -157,13 +157,13 @@ def _human_type(page: Page, selector: str, text: str) -> None:
     """
     el = page.locator(selector).first
     _human_click(page, el)
-    _think(page, 150, 400)
+    _think(page, 75, 200)
     el.fill("")  # clear anything already there
     for i, ch in enumerate(text):
-        page.keyboard.type(ch, delay=random.randint(16, 56))
+        page.keyboard.type(ch, delay=random.randint(8, 28))
         if random.random() < 0.07:  # occasional micro-pause
-            page.wait_for_timeout(random.randint(120, 400))
-    _think(page, 200, 600)
+            page.wait_for_timeout(random.randint(60, 200))
+    _think(page, 100, 300)
 
 
 def _load_cookies(cookies_file: str | Path) -> list[dict]:
@@ -221,12 +221,51 @@ def _ensure_logged_in(
     print(f"[ok] saved cookies to {cookies_path}")
 
 
+def _vinted_url_path(u: str) -> str:
+    """Path segment of a URL, lowercased, no trailing slash — for comparisons."""
+    p = urlparse(u).path.rstrip("/").lower()
+    return p or "/"
+
+
+def _vinted_needs_login(url: str) -> bool:
+    """True if Vinted sent us to signup/login instead of the requested page."""
+    path = _vinted_url_path(url)
+    if "/member/signup" in path:
+        return True
+    if "/member/login" in path:
+        return True
+    # Some locales use a bare /login path
+    if path.endswith("/login") or path == "/login":
+        return True
+    return False
+
+
+def _prompt_relogin_vinted(
+    page: Page,
+    context: BrowserContext,
+    cookies_path: Path,
+) -> None:
+    """Block until the user finishes logging in in the browser; persist cookies."""
+    print("=" * 60)
+    print("[login] Vinted redirected to sign-up / login (session may have expired).")
+    print("[login] Log in (or complete sign-up choice) in the browser window.")
+    print("[login] When you can browse Vinted while logged in, press Enter here.")
+    print("=" * 60)
+    input()
+    _save_cookies(context, cookies_path)
+    print(f"[ok] saved cookies to {cookies_path}")
+
+
 def _safe_goto(
     page: Page,
     url: str,
     *,
     wait_until: str = "domcontentloaded",
     max_attempts: int = 3,
+    context: BrowserContext | None = None,
+    cookies_path: Path | None = None,
+    headless: bool = False,
+    max_relogin_prompts: int = 3,
 ) -> None:
     """Navigate to ``url``, transparently handling /session-refresh bounces.
 
@@ -236,6 +275,10 @@ def _safe_goto(
     sometimes the domain root. We wait the refresh out, and if it drops us
     on the wrong page we re-issue the navigation (the session should be
     fresh by then so the second request usually sticks).
+
+    If the bounce lands on signup/login (expired or invalid session), we
+    prompt for manual login when ``context`` and ``cookies_path`` are set
+    and ``headless`` is false — then save cookies and retry navigation.
     """
 
     def _path_of(u: str) -> str:
@@ -243,8 +286,11 @@ def _safe_goto(
         return u.split("?", 1)[0].split("#", 1)[0].rstrip("/")
 
     target_path = _path_of(url)
+    relogin_prompts = 0
+    attempt = 0
 
-    for attempt in range(1, max_attempts + 1):
+    while attempt < max_attempts:
+        attempt += 1
         try:
             page.goto(url, wait_until=wait_until)
         except PWTimeout:
@@ -267,6 +313,30 @@ def _safe_goto(
         if _path_of(page.url) == target_path:
             return  # exactly where we asked for
 
+        # Session refresh sent us to auth UI — let the user sign in again.
+        if _vinted_needs_login(page.url):
+            can_prompt = (
+                context is not None
+                and cookies_path is not None
+                and not headless
+            )
+            if not can_prompt:
+                raise RuntimeError(
+                    f"redirected to login/signup at {page.url} — session not valid. "
+                    f"Run without --headless so you can log in again, or refresh "
+                    f"{cookies_path} with a valid cookie export."
+                )
+            relogin_prompts += 1
+            if relogin_prompts > max_relogin_prompts:
+                raise RuntimeError(
+                    f"still on auth page after {max_relogin_prompts} login prompt(s); "
+                    f"last url: {page.url}"
+                )
+            _prompt_relogin_vinted(page, context, cookies_path)
+            attempt = 0
+            page.wait_for_timeout(random.randint(300, 700))
+            continue
+
         # Refresh dropped us on some other page (often the domain root).
         # Try once more — the session should be fresh so the second request
         # should actually reach the target.
@@ -274,7 +344,7 @@ def _safe_goto(
             f"[info] after session-refresh landed at {page.url}; "
             f"retrying navigation to {url}"
         )
-        page.wait_for_timeout(random.randint(600, 1400))
+        page.wait_for_timeout(random.randint(300, 700))
 
     raise RuntimeError(
         f"failed to reach {url} after {max_attempts} attempts; "
@@ -344,15 +414,21 @@ def create_vinted_post(
 
         _ensure_logged_in(page, context, cookies_path, headless=headless)
 
-        _safe_goto(page, NEW_ITEM_URL)
+        _safe_goto(
+            page,
+            NEW_ITEM_URL,
+            context=context,
+            cookies_path=cookies_path,
+            headless=headless,
+        )
         page.wait_for_selector('[data-testid="title--input"]', timeout=15000)
         print(f"[ok] loaded: {page.url} — title bar: {page.title()}")
-        _think(page, 1500, 3000)  # user looks at the page for a beat
+        _think(page, 750, 1500)  # user looks at the page for a beat
 
         # --- photos ---
         if photos:
             page.locator('input[name="photos"]').set_input_files(photos)
-            _think(page, 1800, 3500)  # wait for thumbnail + "look at it"
+            _think(page, 900, 1750)  # wait for thumbnail + "look at it"
             print(f"[ok] uploaded {len(photos)} photo(s)")
 
         # --- title / description ---
@@ -409,19 +485,19 @@ def create_vinted_post(
         # --- package size (Small / Medium / Large → radios 1/2/3) ---
         _pick_package_size(page, package_size)
         print(f"[ok] package size: {package_size}")
-        _think(page, 1200, 2500)  # "last look before submitting"
+        _think(page, 600, 1250)  # "last look before submitting"
 
         if submit:
             _human_click(
                 page, page.locator('[data-testid="upload-form-save-button"]').first
             )
-            page.wait_for_timeout(5000)
+            page.wait_for_timeout(2500)
             print(f"[ok] submitted — now at: {page.url}")
 
-        print("[pause] holding window open for 120s before closing…")
+        print("[pause] holding window open for 60s before closing…")
         _save_cookies(context, cookies_path)
         print(f"[ok] saved cookies to {cookies_path}")
-        page.wait_for_timeout(120000)
+        page.wait_for_timeout(60000)
 
         # Always refresh cookies.txt — DataDome rotates its cookies on every
         # session, so persisting the latest set keeps future runs warm.
@@ -476,7 +552,7 @@ def _resolve_condition_id(condition: str | int) -> int:
 def _pick_package_size(page: Page, size: str) -> None:
     idx = _PKG_INDEX[size.lower()]
     cell = page.locator(f'[data-testid="{idx}-package-size--cell"]').first
-    _think(page, 400, 900)
+    _think(page, 200, 450)
     _human_click(page, cell)
 
 
@@ -484,7 +560,7 @@ def _pick_brand_empty(page: Page) -> None:
     """Open brand dropdown and select the 'no brand' row (id=empty-brand)."""
     testid_prefix = "brand-select-dropdown"
     trigger = page.locator(f'[data-testid="{testid_prefix}-input"]').first
-    _think(page, 300, 700)
+    _think(page, 150, 350)
     _human_click(page, trigger)
     content_sel = f'[data-testid="{testid_prefix}-content"]'
     try:
@@ -492,11 +568,11 @@ def _pick_brand_empty(page: Page) -> None:
     except PWTimeout:
         _dump(page, f"{testid_prefix}_no_open")
         raise
-    _think(page, 400, 900)
+    _think(page, 200, 450)
     row = page.locator("#empty-brand").first
-    _think(page, 200, 500)
+    _think(page, 100, 250)
     _human_click(page, row, click_timeout=5000)
-    _think(page, 300, 700)
+    _think(page, 150, 350)
 
 
 def _pick_dropdown(
@@ -512,7 +588,7 @@ def _pick_dropdown(
     If `multi=True` the dropdown stays open after picking — we press Escape.
     """
     trigger = page.locator(f'[data-testid="{testid_prefix}-input"]').first
-    _think(page, 300, 700)
+    _think(page, 150, 350)
     _human_click(page, trigger)
 
     content_sel = f'[data-testid="{testid_prefix}-content"]'
@@ -521,31 +597,31 @@ def _pick_dropdown(
     except PWTimeout:
         _dump(page, f"{testid_prefix}_no_open")
         raise
-    _think(page, 400, 900)  # user scans the list
+    _think(page, 200, 450)  # user scans the list
 
     if search:
         box = page.locator(f"{content_sel} input[type='text']").first
         if box.count():
             _human_click(page, box)
-            _think(page, 150, 350)
+            _think(page, 75, 175)
             for ch in value:
-                page.keyboard.type(ch, delay=random.randint(20, 56))
-            _think(page, 400, 800)
+                page.keyboard.type(ch, delay=random.randint(10, 28))
+            _think(page, 200, 400)
 
     try:
         option = (
             page.locator(content_sel).get_by_text(value, exact=True).first
         )
-        _think(page, 200, 500)
+        _think(page, 100, 250)
         _human_click(page, option, click_timeout=5000)
     except PWTimeout:
         _dump(page, f"{testid_prefix}_no_match", content_sel)
         raise RuntimeError(f"'{value}' not found in {testid_prefix}")
 
     if multi:
-        _think(page, 300, 700)
+        _think(page, 150, 350)
         page.keyboard.press("Escape")
-    _think(page, 300, 700)
+    _think(page, 150, 350)
 
 
 def _pick_dropdown_first_option(
@@ -556,7 +632,7 @@ def _pick_dropdown_first_option(
 ) -> None:
     """Open dropdown and click the first selectable row (no text matching)."""
     trigger = page.locator(f'[data-testid="{testid_prefix}-input"]').first
-    _think(page, 300, 700)
+    _think(page, 150, 350)
     _human_click(page, trigger)
 
     content_sel = f'[data-testid="{testid_prefix}-content"]'
@@ -565,21 +641,21 @@ def _pick_dropdown_first_option(
     except PWTimeout:
         _dump(page, f"{testid_prefix}_no_open")
         raise
-    _think(page, 400, 900)
+    _think(page, 200, 450)
 
     # Same row pattern as category/condition lists: li > role=button cell
     option = page.locator(f"{content_sel} li [role='button']").first
     try:
-        _think(page, 200, 500)
+        _think(page, 100, 250)
         _human_click(page, option, click_timeout=5000)
     except PWTimeout:
         _dump(page, f"{testid_prefix}_empty", content_sel)
         raise RuntimeError(f"no selectable rows in {testid_prefix}")
 
     if multi:
-        _think(page, 300, 700)
+        _think(page, 150, 350)
         page.keyboard.press("Escape")
-    _think(page, 300, 700)
+    _think(page, 150, 350)
 
 
 _SIZE_TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -642,7 +718,7 @@ def _pick_size(page: Page, size: str) -> None:
     """
     testid_prefix = "size-select-dropdown"
     trigger = page.locator(f'[data-testid="{testid_prefix}-input"]').first
-    _think(page, 300, 700)
+    _think(page, 150, 350)
     _human_click(page, trigger)
 
     content_sel = f'[data-testid="{testid_prefix}-content"]'
@@ -651,7 +727,7 @@ def _pick_size(page: Page, size: str) -> None:
     except PWTimeout:
         _dump(page, f"{testid_prefix}_no_open")
         raise
-    _think(page, 400, 900)
+    _think(page, 200, 450)
 
     # Collect (testid, title) for every clickable size row.
     row_locators = page.locator(
@@ -680,9 +756,9 @@ def _pick_size(page: Page, size: str) -> None:
 
     chosen = rows[idx]
     option = page.locator(f'[data-testid="{chosen["testid"]}"]').first
-    _think(page, 200, 500)
+    _think(page, 100, 250)
     _human_click(page, option, click_timeout=5000)
-    _think(page, 300, 700)
+    _think(page, 150, 350)
 
 
 def _pick_condition(page: Page, condition: str | int) -> None:
@@ -694,7 +770,7 @@ def _pick_condition(page: Page, condition: str | int) -> None:
         raise RuntimeError(str(e)) from e
 
     trigger = page.locator(f'[data-testid="{testid_prefix}-input"]').first
-    _think(page, 300, 700)
+    _think(page, 150, 350)
     _human_click(page, trigger)
 
     content_sel = f'[data-testid="{testid_prefix}-content"]'
@@ -703,11 +779,11 @@ def _pick_condition(page: Page, condition: str | int) -> None:
     except PWTimeout:
         _dump(page, f"{testid_prefix}_no_open")
         raise
-    _think(page, 400, 900)
+    _think(page, 200, 450)
 
     option = page.locator(f'{content_sel} [data-testid="condition-{cid}"]').first
     try:
-        _think(page, 200, 500)
+        _think(page, 100, 250)
         _human_click(page, option, click_timeout=5000)
     except PWTimeout:
         _dump(page, f"{testid_prefix}_no_match", content_sel)
@@ -715,29 +791,29 @@ def _pick_condition(page: Page, condition: str | int) -> None:
             f"condition id {cid} not found in {testid_prefix} (wrong category?)"
         )
 
-    _think(page, 300, 700)
+    _think(page, 150, 350)
 
 
 def _pick_category(page: Page, category: str) -> None:
     """Open the category dropdown, search by text, click the leaf match."""
     trigger = page.locator('[data-testid="catalog-select-dropdown-input"]').first
-    _think(page, 300, 700)
+    _think(page, 150, 350)
     _human_click(page, trigger)
     page.wait_for_selector("#catalog-search-input", timeout=5000)
-    _think(page, 400, 900)
+    _think(page, 200, 450)
 
     search = page.locator("#catalog-search-input").first
     _human_click(page, search)
-    _think(page, 150, 350)
+    _think(page, 75, 175)
     for ch in category:
-        page.keyboard.type(ch, delay=random.randint(20, 56))
-    _think(page, 500, 1000)  # debounce + user-read
+        page.keyboard.type(ch, delay=random.randint(10, 28))
+    _think(page, 250, 500)  # debounce + user-read
 
     try:
         option = page.locator(
             '[data-testid="catalog-select-dropdown-content"]'
         ).get_by_text(category, exact=True).first
-        _think(page, 200, 500)
+        _think(page, 100, 250)
         _human_click(page, option, click_timeout=5000)
     except PWTimeout:
         _dump(page, "category_fail", '[data-testid="catalog-select-dropdown-content"]')
@@ -772,6 +848,70 @@ _LISTING_RE = re.compile(
     r"størrelse: (?P<size>.*?), "
     r"(?P<price>[\d.,]+\s*kr\.)",
 )
+
+
+def _normalize_listing_title_attr(raw: str) -> str:
+    """Collapse odd whitespace so strict regexes match real `title` attributes."""
+    s = (raw or "").replace("\xa0", " ").strip()
+    s = re.sub(r"\s+", " ", s)
+    return s
+
+
+def _parse_grid_rows(rows: list[dict], max_results: int) -> list[dict]:
+    """Apply `_LISTING_RE` to scraped row dicts (title, href, image_url)."""
+    results: list[dict] = []
+    for row in rows:
+        if len(results) >= max_results:
+            break
+        title_attr = _normalize_listing_title_attr(row.get("title") or "")
+        href = row.get("href") or ""
+        image_url = row.get("image_url") or ""
+        m = _LISTING_RE.match(title_attr)
+        if not m:
+            continue
+        results.append(
+            {
+                "title": m.group("title").strip(),
+                "brand": m.group("brand").strip(),
+                "condition": m.group("condition").strip(),
+                "size": m.group("size").strip(),
+                "price": m.group("price").strip().replace("\xa0", " "),
+                "url": href,
+                "image_url": image_url,
+            }
+        )
+    return results
+
+
+_GRID_ROW_JS = """() => {
+    const nodes = document.querySelectorAll('[data-testid="grid-item"]');
+    const out = [];
+    for (const el of nodes) {
+        let a = el.querySelector('a[data-testid$="--overlay-link"]');
+        if (!a) {
+            const links = el.querySelectorAll('a[href*="/items/"]');
+            a = links.length ? links[0] : null;
+        }
+        if (!a) continue;
+        let img = el.querySelector('img[data-testid$="--image--img"]');
+        if (!img) img = el.querySelector('img[src*="vinted"]');
+        const title = (
+            a.getAttribute('title') ||
+            a.getAttribute('aria-label') ||
+            ''
+        ).trim();
+        out.push({
+            title: title,
+            href: a.getAttribute('href') || '',
+            image_url: (img && img.getAttribute('src')) || '',
+        });
+    }
+    return out;
+}"""
+
+
+def _collect_grid_rows(page: Page) -> list[dict]:
+    return page.evaluate(_GRID_ROW_JS)
 
 
 def search_vinted(
@@ -822,7 +962,13 @@ def search_vinted(
 
         search_url = f"{VINTED_URL}/catalog?search_text={quote_plus(query)}"
         t = time.perf_counter()
-        _safe_goto(page, search_url)
+        _safe_goto(
+            page,
+            search_url,
+            context=context,
+            cookies_path=cookies_path,
+            headless=headless,
+        )
         _mark("page.goto(search)", t)
 
         try:
@@ -836,57 +982,38 @@ def search_vinted(
 
         print(f"[ok] loaded search: {page.url}")
 
-        # One round-trip: per-item locators + get_attribute each call the browser.
-        t = time.perf_counter()
-        rows = page.evaluate(
-            """() => {
-                const nodes = document.querySelectorAll('[data-testid="grid-item"]');
-                const out = [];
-                for (const el of nodes) {
-                    const a = el.querySelector('a[data-testid$="--overlay-link"]');
-                    if (!a) continue;
-                    const img = el.querySelector('img[data-testid$="--image--img"]');
-                    out.push({
-                        title: a.getAttribute('title') || '',
-                        href: a.getAttribute('href') || '',
-                        image_url: (img && img.getAttribute('src')) || '',
-                    });
-                }
-                return out;
-            }"""
-        )
-        _mark("page.evaluate(grid rows)", t)
+        # Grid cells mount before overlay `title` / images hydrate; poll briefly.
+        page.wait_for_timeout(random.randint(400, 900))
 
-        t = time.perf_counter()
+        t_scrape = time.perf_counter()
         results: list[dict] = []
-        for row in rows:
-            if len(results) >= max_results:
+        rows: list[dict] = []
+        for attempt in range(12):
+            rows = _collect_grid_rows(page)
+            results = _parse_grid_rows(rows, max_results)
+            if results:
                 break
-            title_attr = row.get("title") or ""
-            href = row.get("href") or ""
-            image_url = row.get("image_url") or ""
-            m = _LISTING_RE.match(title_attr)
-            if not m:
-                # skip ads / promo tiles / anything that doesn't match the schema
-                continue
-            results.append(
-                {
-                    "title": m.group("title").strip(),
-                    "brand": m.group("brand").strip(),
-                    "condition": m.group("condition").strip(),
-                    "size": m.group("size").strip(),
-                    "price": m.group("price").strip().replace("\xa0", " "),
-                    "url": href,
-                    "image_url": image_url,
-                }
-            )
-        _mark("python regex + build results", t)
+            # Nudge lazy rows and give the client time to fill accessibility text.
+            if attempt % 3 == 2:
+                try:
+                    page.evaluate("() => { window.scrollBy(0, 420); }")
+                except Exception:
+                    pass
+            page.wait_for_timeout(600)
+        _mark("scrape grid (poll + parse)", t_scrape)
 
         print(f"[ok] parsed {len(results)} listing(s)")
+        if not results and rows:
+            sample = _normalize_listing_title_attr(rows[0].get("title") or "")
+            print(
+                f"[info] {len(rows)} grid tile(s) but none matched the Danish title "
+                f"pattern; first title (trimmed)={sample[:280]!r}"
+            )
 
         # Always refresh cookies.txt — DataDome rotates its cookies on every
         # session, so persisting the latest set keeps future runs warm.
         t = time.perf_counter()
+        _save_cookies(context, cookies_path)
         _mark("save_cookies", t)
         print(f"[ok] saved cookies to {cookies_path}")
 

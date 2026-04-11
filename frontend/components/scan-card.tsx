@@ -1,3 +1,5 @@
+import Link from "next/link"
+
 import { Card, CardContent, CardFooter } from "@/components/ui/card"
 import { StatusPill } from "@/components/status-pill"
 import {
@@ -25,7 +27,11 @@ export function ScanCard({ scan }: Props) {
     .join(" · ")
 
   return (
-    <Card size="sm" className="overflow-hidden">
+    <Link
+      href={`/live/${scan.id}`}
+      className="focus-visible:ring-ring block h-full rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+    >
+      <Card size="sm" className="h-full overflow-hidden transition-opacity hover:opacity-[0.97]">
       {/* Card component auto-rounds the top corners of the first img child. */}
       {photo ? (
         <img
@@ -71,5 +77,6 @@ export function ScanCard({ scan }: Props) {
         </div>
       </CardFooter>
     </Card>
+    </Link>
   )
 }

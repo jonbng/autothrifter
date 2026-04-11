@@ -1,7 +1,6 @@
 import { Geist_Mono, Inter } from "next/font/google"
 
 import "./globals.css"
-import { SiteNav } from "@/components/site-nav"
 import { ThemeProvider } from "@/components/theme-provider"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
@@ -33,7 +32,6 @@ export default function RootLayout({
         <ThemeProvider>
           <TooltipProvider>
             <div className="flex h-svh flex-col">
-              <SiteNav />
               <div className="flex min-h-0 flex-1 flex-col">{children}</div>
             </div>
           </TooltipProvider>

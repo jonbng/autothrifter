@@ -10,12 +10,12 @@ const LINKS = [
   { href: "/live", label: "Live" },
 ]
 
-export function SiteNav() {
+export function AppHeader({ trailing }: { trailing?: React.ReactNode }) {
   const pathname = usePathname()
 
   return (
-    <nav className="bg-background/95 supports-[backdrop-filter]:bg-background/75 sticky top-0 z-30 flex h-12 items-center justify-between gap-4 border-b px-6 backdrop-blur">
-      <div className="flex items-center gap-6">
+    <header className="bg-background/95 supports-[backdrop-filter]:bg-background/75 sticky top-0 z-30 flex flex-wrap items-center gap-x-6 gap-y-3 border-b px-4 py-3 backdrop-blur sm:px-6">
+      <div className="flex shrink-0 items-center gap-4 sm:gap-6">
         <Link href="/" className="flex items-center gap-2">
           <span className="relative inline-flex h-2 w-2 shrink-0">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
@@ -28,7 +28,7 @@ export function SiteNav() {
             TRLC-DK1
           </span>
         </Link>
-        <div className="flex items-center gap-1">
+        <nav className="flex items-center gap-1" aria-label="Main">
           {LINKS.map((link) => {
             const active =
               link.href === "/"
@@ -49,11 +49,13 @@ export function SiteNav() {
               </Link>
             )
           })}
+        </nav>
+      </div>
+      {trailing != null ? (
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-4">
+          {trailing}
         </div>
-      </div>
-      <div className="text-muted-foreground hidden text-[10px] font-mono tracking-wider uppercase md:block">
-        autonomous thrift pipeline
-      </div>
-    </nav>
+      ) : null}
+    </header>
   )
 }
