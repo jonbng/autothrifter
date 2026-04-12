@@ -673,7 +673,7 @@ async def robot_joints_stream():
 #      send in dry-run mode).
 
 _INFER_DEFAULT_MODEL = os.environ.get(
-    "INFER_DEFAULT_MODEL", "qualia-robotics/pi05-put-pink-cap-into-box-95b4c3de"
+    "INFER_DEFAULT_MODEL", "Johbsn/pi0-total-wrist-only2-e30f9f39"
 )
 _INFER_DEFAULT_TASK = os.environ.get(
     "INFER_DEFAULT_TASK", "put the pink cap in the box"
