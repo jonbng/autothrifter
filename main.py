@@ -12,6 +12,7 @@ from threading import Condition, Event, Lock, Thread
 from typing import Annotated, Any
 
 import cv2
+import httpx
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -322,6 +323,8 @@ async def camera_snapshot():
 # thread, and publishes the latest snapshot via a condition variable. This
 # mirrors the camera broadcaster: one owner, many subscribers, drop-latest
 # semantics for slow consumers.
+
+_LISTING_SERVICE_URL = os.environ.get("LISTING_SERVICE_URL", "http://localhost:8001")
 
 _ROBOT_PORT = os.environ.get("ROBOT_PORT", "/dev/ttyACM1")
 _ROBOT_POLL_HZ = float(os.environ.get("ROBOT_POLL_HZ", "50"))
@@ -1519,3 +1522,181 @@ async def robot_infer_stop():
 async def robot_infer_status():
     """Report on the current/last inference run."""
     return _inference.status()
+
+
+# ---------------------------------------------------------------------------
+# Task orchestration
+# ---------------------------------------------------------------------------
+#
+# A "task" ties together the full scan pipeline:
+#   1. Start the robot arm (VLA inference) to present the item
+#   2. Capture a camera snapshot partway through
+#   3. Upload the photo to Supabase storage (live preview for the frontend)
+#   4. Forward the snapshot to the listing service for AI analysis
+#
+# The listing service handles the rest of the pipeline (identify → comps →
+# generate listing) and updates the Supabase `scans` row at each stage.
+
+_PHOTO_BUCKET = "scan-photos"
+
+
+class TaskStartRequest(BaseModel):
+    """Body for POST /task/start."""
+
+    # Robot arm
+    task: str = Field(default=_INFER_DEFAULT_TASK)
+    duration: float = Field(default=10.0, gt=0, description="Seconds to run the robot arm")
+    model: str = Field(default=_INFER_DEFAULT_MODEL, description="VLA model for the robot arm")
+    dry_run: bool = Field(default=False)
+    device: str = Field(default=_INFER_DEVICE)
+
+    # Snapshot timing
+    snapshot_at: float | None = Field(
+        default=None,
+        description="Seconds after the robot starts moving to capture the photo. Defaults to duration / 2.",
+    )
+
+    # Listing service params
+    listing_model: str = Field(
+        default="Qwen/Qwen3-VL-235B-A22B-Instruct",
+        description="Vision model for listing generation (forwarded to listing service)",
+    )
+    headless: bool = Field(default=True)
+    submit: bool = Field(
+        default=False,
+        description="Actually post to Vinted when the listing is ready",
+    )
+
+
+async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
+    """Orchestrate: robot arm → camera snapshot → listing service.
+
+    Runs as a fire-and-forget asyncio task so the HTTP handler can return
+    immediately. Every meaningful state change is persisted to the Supabase
+    ``scans`` row so the frontend can poll for live progress.
+    """
+    url, key = _supabase_config()
+    db = await acreate_client(url, key)
+
+    try:
+        # 1 ── Start robot inference ──────────────────────────────────────
+        infer_req = InferStartRequest(
+            model=request.model,
+            task=request.task,
+            duration=request.duration,
+            dry_run=request.dry_run,
+            device=request.device,
+        )
+        await asyncio.to_thread(_inference.start, infer_req)
+
+        # Wait for inference to transition from "loading" to "running" so
+        # the snapshot timer starts *after* the robot is actually moving.
+        for _ in range(300):  # up to ~60 s for model load
+            infer_status = _inference.status()
+            if infer_status["status"] == "running":
+                break
+            if infer_status["status"] in ("error", "idle"):
+                raise RuntimeError(
+                    f"Inference failed to start: {infer_status.get('message', 'unknown')}"
+                )
+            await asyncio.sleep(0.2)
+        else:
+            raise RuntimeError("Timed out waiting for inference to start")
+
+        # 2 ── Wait until snapshot moment ─────────────────────────────────
+        snapshot_delay = (
+            request.snapshot_at
+            if request.snapshot_at is not None
+            else request.duration / 2
+        )
+        await asyncio.sleep(snapshot_delay)
+
+        # Bail early if inference died while we were sleeping.
+        infer_status = _inference.status()
+        if infer_status["status"] == "error":
+            raise RuntimeError(
+                f"Inference failed: {infer_status.get('message', 'unknown')}"
+            )
+
+        # 3 ── Capture camera snapshot ────────────────────────────────────
+        frame_bytes = await asyncio.to_thread(_camera.snapshot)
+
+        # 4 ── Upload photo to Supabase for immediate frontend visibility ─
+        photo_object = f"scans/{scan_id}/snapshot.jpg"
+        await db.storage.from_(_PHOTO_BUCKET).upload(
+            path=photo_object,
+            file=frame_bytes,
+            file_options={"content-type": "image/jpeg"},
+        )
+        photo_url = db.storage.from_(_PHOTO_BUCKET).get_public_url(photo_object)
+
+        await (
+            db.table("scans")
+            .update({"status": "image_uploaded", "photos": [photo_url]})
+            .eq("id", scan_id)
+            .execute()
+        )
+
+        # 5 ── Forward to the listing service for AI pipeline ─────────────
+        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
+            resp = await client.post(
+                f"{_LISTING_SERVICE_URL}/scan",
+                data={
+                    "scan_id": scan_id,
+                    "model": request.listing_model,
+                    "headless": request.headless,
+                    "submit": request.submit,
+                },
+                files={"image": ("snapshot.jpg", frame_bytes, "image/jpeg")},
+            )
+            resp.raise_for_status()
+
+    except Exception as exc:
+        logger.exception("task %s failed", scan_id[:8])
+        try:
+            await (
+                db.table("scans")
+                .update({"status": "failed", "error_message": str(exc)[:500]})
+                .eq("id", scan_id)
+                .execute()
+            )
+        except Exception:
+            logger.exception("failed to mark scan %s as failed", scan_id[:8])
+
+
+@app.post("/task/start", status_code=202)
+async def start_task(request: TaskStartRequest, db: SupabaseDep):
+    """Create a new scan and kick off the full pipeline.
+
+    1. Creates a ``scans`` row in Supabase
+    2. Starts the robot arm (VLA inference) with the given task
+    3. Captures a camera snapshot partway through
+    4. Uploads the photo to Supabase storage
+    5. Forwards the image to the listing service for AI analysis
+
+    Returns 202 immediately with the ``scan_id``.
+    Poll ``GET /task/{scan_id}`` for progress.
+    """
+    infer_status = _inference.status()
+    if infer_status["status"] in ("loading", "running", "stopping"):
+        raise HTTPException(status_code=409, detail="Robot arm is busy")
+
+    result = await (
+        db.table("scans")
+        .insert({"status": "created", "model": request.listing_model})
+        .execute()
+    )
+    scan_id = result.data[0]["id"]
+
+    asyncio.create_task(_run_task(scan_id, request))
+
+    return {"scan_id": scan_id, "status": "started"}
+
+
+@app.get("/task/{scan_id}")
+async def get_task(scan_id: str, db: SupabaseDep):
+    """Poll the current state of a task/scan."""
+    result = await db.table("scans").select("*").eq("id", scan_id).execute()
+    if not result.data:
+        raise HTTPException(status_code=404, detail=f"Scan {scan_id} not found")
+    return result.data[0]

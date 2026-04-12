@@ -12,6 +12,7 @@ dependencies = [
     "supabase>=2.28.3",
     "lerobot_robot_trlc_dk1",
     "scipy>=1.17.1",
+    "anthropic>=0.94.0",
 ]
 
 [tool.uv.sources]

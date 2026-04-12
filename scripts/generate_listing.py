@@ -4,11 +4,13 @@ Outputs a JSON object whose fields exactly match the keyword arguments of
 `vinted.create_vinted_post` (minus `photos`, which is the image you pass in).
 Pipe the JSON straight into that function.
 
-Uses DeepInfra's OpenAI-compatible endpoint. Set DEEPINFRA_API_KEY in .env.
+Defaults to Anthropic Claude. Set ANTHROPIC_API_KEY in .env.
+Pass a Qwen/… or meta-llama/… slug via --model to use DeepInfra instead
+(requires DEEPINFRA_API_KEY).
 
 Usage:
     uv run python scripts/generate_listing.py path/to/photo.jpg
-    uv run python scripts/generate_listing.py photo.jpg --model Qwen/Qwen2.5-VL-72B-Instruct
+    uv run python scripts/generate_listing.py photo.jpg --model Qwen/Qwen3-VL-235B-A22B-Instruct
     uv run python scripts/generate_listing.py photo.jpg --submit      # actually publish
     uv run python scripts/generate_listing.py photo.jpg --headless    # no browser window
 """
@@ -25,6 +27,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
+import anthropic
 from dotenv import load_dotenv
 from openai import OpenAI
 from pydantic import BaseModel, Field
@@ -38,12 +41,16 @@ from vinted import create_vinted_post, format_results, search_vinted  # noqa: E4
 load_dotenv()
 
 DEEPINFRA_BASE_URL = "https://api.deepinfra.com/v1/openai"
-# Must be vision-capable to actually see the photo. Text-only models will
-# hallucinate from the filename. Other good options on DeepInfra:
+# DeepInfra vision models (pass via --model to use):
+#   Qwen/Qwen3-VL-235B-A22B-Instruct
 #   Qwen/Qwen2.5-VL-32B-Instruct
-#   Qwen/Qwen3-VL-30B-A3B-Instruct
 #   meta-llama/Llama-3.2-11B-Vision-Instruct
-DEFAULT_MODEL = "Qwen/Qwen3-VL-235B-A22B-Instruct"
+DEFAULT_MODEL = "claude-sonnet-4-20250514"
+
+
+def _is_anthropic_model(model: str) -> bool:
+    """True when the model slug targets Anthropic rather than DeepInfra."""
+    return model.startswith("claude-")
 
 # Supabase persistence targets. The `scans` table + `similar_products` table
 # + `scan-photos` storage bucket are created by the scans_and_similar_products
@@ -181,7 +188,14 @@ def _encode_image(path: Path) -> str:
     return f"data:{mime};base64,{data}"
 
 
-def _build_client() -> OpenAI:
+def _build_anthropic_client() -> anthropic.Anthropic:
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        raise RuntimeError("ANTHROPIC_API_KEY is not set (add it to .env)")
+    return anthropic.Anthropic(api_key=api_key)
+
+
+def _build_deepinfra_client() -> OpenAI:
     api_key = os.environ.get("DEEPINFRA_API_KEY")
     if not api_key:
         raise RuntimeError("DEEPINFRA_API_KEY is not set (add it to .env)")
@@ -318,56 +332,83 @@ def _insert_comps(sb: Client, scan_id: str, comps: list[dict]) -> None:
     print(f"[ok] persisted {len(rows)} comp(s) to {COMPS_TABLE}")
 
 
+def _image_for_anthropic(image_path: Path) -> dict:
+    """Build an Anthropic image content block from a local file."""
+    mime, _ = mimetypes.guess_type(image_path.name)
+    if mime is None or not mime.startswith("image/"):
+        mime = "image/jpeg"
+    data = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": mime, "data": data},
+    }
+
+
 def generate_search_query(
-    client: OpenAI, image_url: str, model: str
+    image_path: Path, image_data_url: str, model: str
 ) -> str:
     """First pass: ask the vision model for a Vinted search query."""
     schema = json.dumps(SearchQuery.model_json_schema(), ensure_ascii=False)
-    system_prompt = (
-        f"{SEARCH_QUERY_SYSTEM_PROMPT}\n\n"
+    json_instruction = (
         "Respond with ONLY a single JSON object that conforms to this JSON "
         "Schema. No markdown, no prose, no code fences — just the JSON.\n\n"
         f"Schema:\n{schema}"
     )
-    completion = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": SEARCH_QUERY_USER_PROMPT},
-                    {"type": "image_url", "image_url": {"url": image_url}},
-                ],
-            },
-        ],
-        response_format={"type": "json_object"},
-    )
-    content = completion.choices[0].message.content
+
+    if _is_anthropic_model(model):
+        client = _build_anthropic_client()
+        response = client.messages.create(
+            model=model,
+            max_tokens=256,
+            system=f"{SEARCH_QUERY_SYSTEM_PROMPT}\n\n{json_instruction}",
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        _image_for_anthropic(image_path),
+                        {"type": "text", "text": SEARCH_QUERY_USER_PROMPT},
+                    ],
+                }
+            ],
+        )
+        content = response.content[0].text
+    else:
+        client = _build_deepinfra_client()
+        system_prompt = f"{SEARCH_QUERY_SYSTEM_PROMPT}\n\n{json_instruction}"
+        completion = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": SEARCH_QUERY_USER_PROMPT},
+                        {"type": "image_url", "image_url": {"url": image_data_url}},
+                    ],
+                },
+            ],
+            response_format={"type": "json_object"},
+        )
+        content = completion.choices[0].message.content
+
     if not content:
         raise RuntimeError("empty response from model (search query)")
     return SearchQuery.model_validate_json(content).search_query.strip()
 
 
 def generate_listing(
-    client: OpenAI,
-    image_url: str,
+    image_path: Path,
+    image_data_url: str,
     model: str,
     comps: list[dict],
 ) -> VintedListing:
     """Second pass: return a validated listing, grounded in `comps`.
 
-    Uses `response_format={"type": "json_object"}` (JSON mode) with the
-    schema pasted into the system prompt, then validates with Pydantic.
-    DeepInfra's strict structured-output mode isn't uniform across models,
-    so this is the portable path.
+    Dispatches to Anthropic or DeepInfra based on the model slug.
     """
     schema = json.dumps(VintedListing.model_json_schema(), ensure_ascii=False)
 
     if comps:
-        # The photo is authoritative — comps are only a pricing/style anchor.
-        # We say so explicitly so the model doesn't drift toward describing
-        # the comps instead of the actual item.
         comps_block = (
             "\n\nSimilar live Vinted listings (use these as pricing anchors "
             "and brand/material hints — but the item in the photo is "
@@ -380,30 +421,48 @@ def generate_listing(
             "Price from general knowledge of the Danish second-hand market."
         )
 
-    system_prompt = (
-        f"{SYSTEM_PROMPT_BASE}"
-        f"{comps_block}\n\n"
+    json_instruction = (
         "Respond with ONLY a single JSON object that conforms to this JSON "
         "Schema. No markdown, no prose, no code fences — just the JSON.\n\n"
         f"Schema:\n{schema}"
     )
+    system_prompt = f"{SYSTEM_PROMPT_BASE}{comps_block}\n\n{json_instruction}"
 
-    completion = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": USER_PROMPT},
-                    {"type": "image_url", "image_url": {"url": image_url}},
-                ],
-            },
-        ],
-        response_format={"type": "json_object"},
-    )
+    if _is_anthropic_model(model):
+        client = _build_anthropic_client()
+        response = client.messages.create(
+            model=model,
+            max_tokens=1024,
+            system=system_prompt,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        _image_for_anthropic(image_path),
+                        {"type": "text", "text": USER_PROMPT},
+                    ],
+                }
+            ],
+        )
+        content = response.content[0].text
+    else:
+        client = _build_deepinfra_client()
+        completion = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": USER_PROMPT},
+                        {"type": "image_url", "image_url": {"url": image_data_url}},
+                    ],
+                },
+            ],
+            response_format={"type": "json_object"},
+        )
+        content = completion.choices[0].message.content
 
-    content = completion.choices[0].message.content
     if not content:
         raise RuntimeError("empty response from model")
     return VintedListing.model_validate_json(content)
@@ -441,10 +500,9 @@ def build_listing(
             {"status": "image_uploaded", "photos": [photo_url]},
         )
 
-        client = _build_client()
-        image_url = _encode_image(image_path)
+        image_data_url = _encode_image(image_path)
 
-        query = generate_search_query(client, image_url, model)
+        query = generate_search_query(image_path, image_data_url, model)
         _update_scan(
             sb,
             scan_id,
@@ -470,7 +528,7 @@ def build_listing(
         _update_scan(sb, scan_id, {"status": "comps_ready"})
 
         _update_scan(sb, scan_id, {"status": "generating_listing"})
-        listing = generate_listing(client, image_url, model, comps)
+        listing = generate_listing(image_path, image_data_url, model, comps)
         _update_scan(
             sb,
             scan_id,
