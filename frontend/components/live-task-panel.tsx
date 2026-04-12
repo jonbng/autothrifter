@@ -9,9 +9,14 @@ import {
   type ReactNode,
 } from "react"
 
+import { ChevronDown, ChevronUp } from "lucide-react"
+import { motion } from "motion/react"
+
 import { CameraFeed } from "@/components/camera-feed"
 import { SimilarItems } from "@/components/similar-items"
-import { StepList } from "@/components/step-list"
+import { ACTIVE_STEP_SCROLL_DURATION_MS, StepList } from "@/components/step-list"
+import { Button } from "@/components/ui/button"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { URDFViewer } from "@/components/urdf-viewer"
 import { useRobotJoints } from "@/lib/robot-api"
 import {
@@ -22,6 +27,15 @@ import {
   type ScanStatus,
 } from "@/lib/scans"
 import { cn } from "@/lib/utils"
+
+const COMPS_PHASE_START_IDX = PIPELINE_STEPS.indexOf("searching_comps")
+const COMPS_PHASE_END_IDX = PIPELINE_STEPS.indexOf("comps_ready")
+const LISTING_PHASE_START_IDX = PIPELINE_STEPS.indexOf("generating_listing")
+
+function pipelineStepIndex(status: ScanStatus): number {
+  const i = PIPELINE_STEPS.indexOf(status)
+  return i < 0 ? 0 : i
+}
 
 type Props = {
   scan: Scan
@@ -36,6 +50,14 @@ const LEFT_MIN_PCT = 22
 const LEFT_MAX_PCT = 78
 
 const TEST_STEP_MS = 2200
+
+/** Live view scale — spring so expand/collapse feel tactile without overshooting past 0. */
+const LIVE_PANEL_TRANSITION = {
+  type: "spring" as const,
+  stiffness: 540,
+  damping: 40,
+  mass: 0.72,
+}
 
 function fallbackCardOverlapPx(): number {
   if (typeof window === "undefined") return 352
@@ -54,11 +76,15 @@ function scrollViewportOverlapPx(
   return Math.max(0, Math.round(bottom - top))
 }
 
+function easeInOutCubic(t: number) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+}
+
 function scrollActiveStepAboveOverlay(
   scrollEl: HTMLElement,
   stepEl: HTMLElement,
   overlapPx: number,
-  opts: { smooth: boolean }
+  opts: { smooth: boolean; isCancelled?: () => boolean }
 ) {
   const gapPx = 10
   const cRect = scrollEl.getBoundingClientRect()
@@ -71,10 +97,26 @@ function scrollActiveStepAboveOverlay(
     stepBottom - scrollEl.clientHeight + overlapPx + gapPx
   const nextTop = Math.min(Math.max(0, minScrollForBottom), maxScroll)
 
-  scrollEl.scrollTo({
-    top: nextTop,
-    behavior: opts.smooth ? "smooth" : "instant",
-  })
+  if (!opts.smooth) {
+    scrollEl.scrollTo({ top: nextTop, behavior: "instant" })
+    return
+  }
+
+  const start = scrollEl.scrollTop
+  const delta = nextTop - start
+  if (Math.abs(delta) < 0.5) return
+
+  const duration = ACTIVE_STEP_SCROLL_DURATION_MS
+  const t0 = performance.now()
+
+  const tick = (now: number) => {
+    if (opts.isCancelled?.()) return
+    const elapsed = now - t0
+    const u = Math.min(1, elapsed / duration)
+    scrollEl.scrollTop = start + delta * easeInOutCubic(u)
+    if (u < 1) requestAnimationFrame(tick)
+  }
+  requestAnimationFrame(tick)
 }
 
 export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
@@ -133,7 +175,7 @@ export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
       className="flex min-h-0 flex-1 flex-col lg:flex-row"
       style={{ ["--live-left-pct" as string]: `${leftPct}%` }}
     >
-      <section className="flex min-h-0 min-w-0 w-full shrink-0 flex-1 flex-col bg-muted/25 lg:w-[var(--live-left-pct)] lg:min-w-[22%] lg:max-w-[78%] lg:flex-none">
+      <section className="flex min-h-0 min-w-0 w-full shrink-0 flex-1 flex-col bg-background lg:w-[var(--live-left-pct)] lg:min-w-[22%] lg:max-w-[78%] lg:flex-none">
         <LiveLeftColumn scan={scan} status={status} testDemo={testDemo} />
       </section>
 
@@ -144,7 +186,7 @@ export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
         aria-valuemax={LEFT_MAX_PCT}
         aria-valuenow={Math.round(leftPct)}
         tabIndex={0}
-        className="group relative hidden w-2 shrink-0 cursor-col-resize touch-none select-none lg:block"
+        className="relative hidden w-2 shrink-0 cursor-col-resize touch-none select-none lg:block"
         onPointerDown={onSeparatorPointerDown}
         onPointerMove={onSeparatorPointerMove}
         onPointerUp={onSeparatorPointerUp}
@@ -158,12 +200,15 @@ export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
             setLeftPct((p) => clampLeftPct(p + 2))
           }
         }}
-      >
-        <div className="bg-border group-hover:bg-primary/50 absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors" />
-      </div>
+      />
 
-      <aside className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto divide-y divide-border/60 bg-background">
-        <LiveRightColumn similar={similar} joints={joints} />
+      <aside className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        <LiveRightColumn
+          similar={similar}
+          joints={joints}
+          status={status}
+          testDemo={testDemo}
+        />
       </aside>
     </div>
   )
@@ -207,6 +252,9 @@ function LiveLeftColumn({
 }) {
   const stepIdx = PIPELINE_STEPS.indexOf(status)
   const safeStepIdx = stepIdx < 0 ? 0 : stepIdx
+  const listingUnlocked =
+    !testDemo ||
+    pipelineStepIndex(status) >= LISTING_PHASE_START_IDX
   const currentStepRef = useRef<HTMLLIElement>(null)
   const didMountScrollRef = useRef(false)
   const prevStatusRef = useRef(status)
@@ -250,10 +298,15 @@ function LiveLeftColumn({
       didMountScrollRef.current &&
       statusChanged
 
+    let cancelled = false
     scrollActiveStepAboveOverlay(scrollEl, stepEl, bottomReservePx, {
       smooth,
+      isCancelled: () => cancelled,
     })
     didMountScrollRef.current = true
+    return () => {
+      cancelled = true
+    }
   }, [status, bottomReservePx])
 
   return (
@@ -295,15 +348,25 @@ function LiveLeftColumn({
         ref={overlayRef}
         className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background/80 via-background/40 to-transparent pt-24 pb-6 sm:pb-8"
       >
-        <div className="pointer-events-auto mx-4 min-w-0 overflow-hidden rounded-xl border border-border/60 bg-background shadow-md sm:mx-6">
-          <ProductCard scan={scan} />
+        <div className="pointer-events-auto mx-4 min-w-0 overflow-hidden rounded-xl border border-border/60 bg-background shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.07),0_0_28px_-8px_rgb(0_0_0_/_0.04)] dark:shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.275),0_0_28px_-8px_rgb(0_0_0_/_0.175)] sm:mx-6">
+          <ProductCard
+            scan={scan}
+            gateMarketplaceFields={testDemo && !listingUnlocked}
+          />
         </div>
       </div>
     </div>
   )
 }
 
-function ProductCard({ scan }: { scan: Scan }) {
+function ProductCard({
+  scan,
+  gateMarketplaceFields = false,
+}: {
+  scan: Scan
+  /** When true (`?test=true` before listing draft), hide title/price/description. */
+  gateMarketplaceFields?: boolean
+}) {
   const condition =
     scan.condition != null ? CONDITION_LABELS[scan.condition] : null
 
@@ -351,7 +414,7 @@ function ProductCard({ scan }: { scan: Scan }) {
           </div>
 
           {/* Price Badge for mobile */}
-          {scan.price && (
+          {!gateMarketplaceFields && scan.price ? (
             <div className="absolute bottom-3 right-3 sm:hidden">
               <div className="rounded-md bg-background/95 px-2.5 py-1 shadow-sm backdrop-blur-md">
                 <span className="text-sm font-medium text-foreground">
@@ -359,7 +422,7 @@ function ProductCard({ scan }: { scan: Scan }) {
                 </span>
               </div>
             </div>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -373,19 +436,31 @@ function ProductCard({ scan }: { scan: Scan }) {
                 Scanning in progress
               </span>
             </div>
-            <h3 className="text-lg font-semibold tracking-tight text-foreground line-clamp-2">
-              {scan.title ?? "Identifying item…"}
-            </h3>
+            {gateMarketplaceFields ? (
+              <div className="rounded-lg border border-dashed border-border/70 bg-muted/15 px-3 py-3">
+                <p className="text-sm font-medium text-muted-foreground">
+                  Listing not available yet
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground/80">
+                  Title, price, and description appear on this card once drafting
+                  begins.
+                </p>
+              </div>
+            ) : (
+              <h3 className="text-lg font-semibold tracking-tight text-foreground line-clamp-2">
+                {scan.title ?? "Identifying item…"}
+              </h3>
+            )}
           </div>
 
-          {scan.price && (
+          {!gateMarketplaceFields && scan.price ? (
             <div className="hidden shrink-0 text-right sm:block">
               <div className="text-xl font-semibold tracking-tight text-foreground">
                 {scan.price}
               </div>
               <div className="text-xs text-muted-foreground">DKK</div>
             </div>
-          )}
+          ) : null}
         </div>
 
         {/* Clean Details Grid */}
@@ -403,65 +478,251 @@ function ProductCard({ scan }: { scan: Scan }) {
         )}
 
         {/* Description */}
-        {scan.description && (
+        {!gateMarketplaceFields && scan.description ? (
           <div className="mt-auto border-t border-border/50 pt-4">
             <p className="line-clamp-2 text-sm text-foreground/80">
               {scan.description}
             </p>
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   )
 }
 
 
+function TestSectionUnavailable({
+  title,
+  description,
+}: {
+  title: string
+  description: string
+}) {
+  return (
+    <div
+      className="flex min-h-[8.5rem] flex-col items-center justify-center rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-8 text-center"
+      role="status"
+    >
+      <p className="text-sm font-medium text-muted-foreground">{title}</p>
+      <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground/80">
+        {description}
+      </p>
+    </div>
+  )
+}
+
 function LiveRightColumn({
   similar,
   joints,
+  status,
+  testDemo,
 }: {
   similar: SimilarProduct[]
   joints: JointStatus
+  status: ScanStatus
+  testDemo: boolean
 }) {
+  const [liveViewTab, setLiveViewTab] = useState<"camera" | "twin">("camera")
+  const [livePanelExpanded, setLivePanelExpanded] = useState(true)
+  /**
+   * After collapse, shell stays open until scale finishes; then we snap max-h to 0.
+   * `feedShellOpen = livePanelExpanded || !collapseClipShut` avoids max-height anim fighting transform.
+   */
+  const [collapseClipShut, setCollapseClipShut] = useState(false)
+  const livePanelExpandedRef = useRef(livePanelExpanded)
+  livePanelExpandedRef.current = livePanelExpanded
+  const scrollAreaRef = useRef<HTMLDivElement>(null)
+  const overlayRef = useRef<HTMLDivElement>(null)
+  const [measuredOverlapPx, setMeasuredOverlapPx] = useState(0)
+
+  useLayoutEffect(() => {
+    const scrollEl = scrollAreaRef.current
+    const overlayEl = overlayRef.current
+    if (!scrollEl || !overlayEl) return
+
+    const update = () => {
+      const h = scrollViewportOverlapPx(scrollEl, overlayEl)
+      setMeasuredOverlapPx((prev) => (prev === h ? prev : h))
+    }
+
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(scrollEl)
+    ro.observe(overlayEl)
+    return () => ro.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (livePanelExpanded) {
+      setCollapseClipShut(false)
+    }
+  }, [livePanelExpanded])
+
+  const feedShellOpen = livePanelExpanded || !collapseClipShut
+
+  const stepIdx = pipelineStepIndex(status)
+  const compsUnlocked =
+    stepIdx >= COMPS_PHASE_START_IDX && stepIdx <= COMPS_PHASE_END_IDX
+
+  const similarHeadingExtra =
+    testDemo || similar.length === 0 ? null : (
+      <span className="text-muted-foreground rounded-md border border-border/60 bg-muted/50 px-2 py-0.5 text-[11px] font-medium tabular-nums">
+        {similar.length} {similar.length === 1 ? "match" : "matches"}
+      </span>
+    )
+
+  const similarHeadingExtraTest =
+    testDemo && compsUnlocked && similar.length > 0 ? (
+      <span className="text-muted-foreground rounded-md border border-border/60 bg-muted/50 px-2 py-0.5 text-[11px] font-medium tabular-nums">
+        {similar.length} {similar.length === 1 ? "match" : "matches"}
+      </span>
+    ) : null
+
   return (
-    <>
-      <div className="min-w-0 space-y-3 px-4 py-4 sm:px-5 sm:py-5">
-        <PanelHeading
-          eyebrow="Market"
-          title="Similar products"
-          afterTitle={
-            similar.length > 0 ? (
-              <span className="text-muted-foreground rounded-md border border-border/60 bg-muted/50 px-2 py-0.5 text-[11px] font-medium tabular-nums">
-                {similar.length}{" "}
-                {similar.length === 1 ? "match" : "matches"}
-              </span>
-            ) : null
-          }
-        />
-        <SimilarItems items={similar} />
-      </div>
-
-      <div className="min-w-0 space-y-3 px-4 py-4 sm:px-5 sm:py-5">
-        <PanelHeading eyebrow="Vision" title="Live camera" />
-        <div className="overflow-hidden rounded-xl border border-border/60 bg-black">
-          <CameraFeed className="aspect-video w-full object-cover" />
-        </div>
-      </div>
-
-      <div className="min-w-0 space-y-3 px-4 py-4 sm:px-5 sm:py-5">
-        <PanelHeading
-          eyebrow="Kinematics"
-          title="Digital twin"
-          trailing={<JointHealth status={joints.status} />}
-        />
-        <div className="relative h-[min(480px,55vh)] w-full overflow-hidden rounded-xl border border-border/50 bg-muted/20">
-          <URDFViewer
-            url="/urdf/TRLC-DK1-Follower.urdf"
-            jointPositions={joints.positions}
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={scrollAreaRef}
+        className={cn(
+          "flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 pb-4 sm:px-5 sm:pt-5 sm:pb-5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          measuredOverlapPx <= 0 && "pb-[min(32rem,65vh)]"
+        )}
+        style={
+          measuredOverlapPx > 0
+            ? { paddingBottom: measuredOverlapPx }
+            : undefined
+        }
+      >
+        <div className="min-w-0 space-y-3">
+          <PanelHeading
+            eyebrow="Market"
+            title="Similar products"
+            afterTitle={testDemo ? similarHeadingExtraTest : similarHeadingExtra}
           />
+          {testDemo && !compsUnlocked ? (
+            <TestSectionUnavailable
+              title="Not available yet"
+              description={
+                stepIdx < COMPS_PHASE_START_IDX
+                  ? "Comparable listings appear once the pipeline reaches the search step."
+                  : "Comparables are folded away while the listing is drafted and published."
+              }
+            />
+          ) : (
+            <SimilarItems items={similar} />
+          )}
         </div>
       </div>
-    </>
+
+      <div
+        ref={overlayRef}
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-0 z-20 pb-4 sm:pb-5",
+          livePanelExpanded &&
+            "bg-gradient-to-t from-background/80 via-background/40 to-transparent pt-24"
+        )}
+      >
+        <div className="pointer-events-auto w-full min-w-0 px-4 sm:px-5">
+          <Tabs
+            value={liveViewTab}
+            onValueChange={(v) => setLiveViewTab(v as "camera" | "twin")}
+            className={cn(
+              "relative",
+              !livePanelExpanded && "min-h-11"
+            )}
+          >
+            <div
+              className={cn(
+                "relative min-w-0 overflow-hidden rounded-xl [container-type:inline-size]",
+                feedShellOpen
+                  ? "max-h-[min(40vh,100cqw)]"
+                  : "max-h-0"
+              )}
+            >
+              {livePanelExpanded && liveViewTab === "twin" ? (
+                <div className="absolute top-2 right-2 z-10">
+                  <JointHealth status={joints.status} />
+                </div>
+              ) : null}
+              <motion.div
+                initial={false}
+                animate={{ scale: livePanelExpanded ? 1 : 0 }}
+                transition={LIVE_PANEL_TRANSITION}
+                onAnimationComplete={() => {
+                  if (!livePanelExpandedRef.current) setCollapseClipShut(true)
+                }}
+                style={{
+                  transformOrigin:
+                    "calc(100% - 1.5rem) calc(100% - 1.5rem)",
+                }}
+                className="w-full min-w-0"
+              >
+                <TabsContent
+                  value="camera"
+                  className="m-0 mt-0 w-full overflow-hidden rounded-xl bg-black outline-none"
+                >
+                  <CameraFeed className="h-[min(40vh,100cqw)] w-full min-h-0 bg-black" />
+                </TabsContent>
+                <TabsContent
+                  value="twin"
+                  className="m-0 mt-0 w-full overflow-hidden rounded-xl bg-muted/20 outline-none"
+                >
+                  <URDFViewer
+                    url="/urdf/TRLC-DK1-Follower.urdf"
+                    jointPositions={joints.positions}
+                    className="relative h-[min(40vh,100cqw)] w-full min-h-0"
+                  />
+                </TabsContent>
+              </motion.div>
+            </div>
+
+            <div className="pointer-events-auto absolute right-3 bottom-3 z-20 max-w-[calc(100%-1.5rem)]">
+              <div className="flex h-9 w-fit max-w-full shrink-0 items-stretch overflow-hidden rounded-full border border-border/60 bg-muted/80 shadow-sm backdrop-blur-md dark:bg-muted/60">
+                <TabsList
+                  variant="default"
+                  className="!h-9 w-fit min-w-0 shrink-0 items-stretch gap-0 rounded-none border-0 bg-transparent p-0 shadow-none"
+                >
+                  <TabsTrigger
+                    value="camera"
+                    className="flex h-9 shrink-0 items-center justify-center rounded-full px-3 py-0 text-xs leading-none after:hidden"
+                  >
+                    Camera
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="twin"
+                    className="flex h-9 shrink-0 items-center justify-center rounded-full px-3 py-0 text-xs leading-none after:hidden"
+                  >
+                    Digital twin
+                  </TabsTrigger>
+                </TabsList>
+                <div
+                  className="w-px shrink-0 self-stretch bg-border/70"
+                  aria-hidden
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-lg"
+                  className="size-9 shrink-0 rounded-none border-0 p-0 shadow-none hover:bg-background/60"
+                  aria-expanded={livePanelExpanded}
+                  aria-label={
+                    livePanelExpanded
+                      ? "Collapse live view"
+                      : "Expand live view"
+                  }
+                  onClick={() => setLivePanelExpanded((v) => !v)}
+                >
+                  {livePanelExpanded ? (
+                    <ChevronDown className="size-4" aria-hidden />
+                  ) : (
+                    <ChevronUp className="size-4" aria-hidden />
+                  )}
+                </Button>
+              </div>
+            </div>
+          </Tabs>
+        </div>
+      </div>
+    </div>
   )
 }
 
