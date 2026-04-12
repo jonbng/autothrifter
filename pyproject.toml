@@ -24,7 +24,14 @@ explicit = true
 
 [tool.uv]
 override-dependencies = ["torch>=2.10.0"]
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [tool.uv.sources]
 lerobot_robot_trlc_dk1 = { path = "trlc-dk1", editable = true }
-torch = { index = "pytorch-cu130" }
+torch = [
+    { index = "pytorch-cu130", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cpu", marker = "sys_platform == 'darwin'" },
+]

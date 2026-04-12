@@ -13,7 +13,7 @@ import { Check, ChevronDown, ChevronUp } from "lucide-react"
 import { AnimatePresence, motion } from "motion/react"
 import { useRouter } from "next/navigation"
 
-import { CameraFeed } from "@/components/camera-feed"
+import { CameraFeed, DevLoopVideoFeed } from "@/components/camera-feed"
 import { SimilarItems } from "@/components/similar-items"
 import {
   scrollDurationMsForDelta,
@@ -48,6 +48,8 @@ type Props = {
   similar: SimilarProduct[]
   /** When true, cycle through pipeline steps for UI preview (`?test=true`). */
   testDemo?: boolean
+  /** When true, show looped local dev video instead of the robot MJPEG stream (`?dev=true`). */
+  devMode?: boolean
 }
 
 type JointStatus = ReturnType<typeof useRobotJoints>
@@ -178,9 +180,11 @@ const OVERLAY_CARD_TRANSITION = {
 function SuccessOverlay({
   scan,
   prefersReducedMotion,
+  devMode,
 }: {
   scan: Scan
   prefersReducedMotion: boolean
+  devMode: boolean
 }) {
   const router = useRouter()
   const [starting, setStarting] = useState(false)
@@ -196,7 +200,8 @@ function SuccessOverlay({
         body: JSON.stringify({}),
       })
       const data = await res.json()
-      router.push(`/live/${data.scan_id}`)
+      const qs = devMode ? "?dev=true" : ""
+      router.push(`/live/${data.scan_id}${qs}`)
     } catch {
       setStarting(false)
     }
@@ -281,7 +286,12 @@ function SuccessOverlay({
   )
 }
 
-export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
+export function LiveTaskPanel({
+  scan,
+  similar,
+  testDemo = false,
+  devMode = false,
+}: Props) {
   const [demoStepIdx, setDemoStepIdx] = useState(0)
   const joints = useRobotJoints()
   const realtime = useScanRealtime(scan, similar)
@@ -382,6 +392,7 @@ export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
           joints={joints}
           status={status}
           testDemo={testDemo}
+          devMode={devMode}
         />
       </aside>
 
@@ -390,6 +401,7 @@ export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
           <SuccessOverlay
             scan={liveScan}
             prefersReducedMotion={prefersReducedMotion}
+            devMode={devMode}
           />
         )}
       </AnimatePresence>
@@ -827,11 +839,13 @@ function LiveRightColumn({
   joints,
   status,
   testDemo,
+  devMode,
 }: {
   similar: SimilarProduct[]
   joints: JointStatus
   status: ScanStatus
   testDemo: boolean
+  devMode: boolean
 }) {
   const [liveViewTab, setLiveViewTab] = useState<"camera" | "twin">("camera")
   const [livePanelExpanded, setLivePanelExpanded] = useState(true)
@@ -973,7 +987,11 @@ function LiveRightColumn({
                   value="camera"
                   className="m-0 mt-0 w-full overflow-hidden rounded-xl bg-black outline-none"
                 >
-                  <CameraFeed className="h-[min(40vh,100cqw)] w-full min-h-0 bg-black" />
+                  {devMode ? (
+                    <DevLoopVideoFeed className="h-[min(40vh,100cqw)] w-full min-h-0 bg-black" />
+                  ) : (
+                    <CameraFeed className="h-[min(40vh,100cqw)] w-full min-h-0 bg-black" />
+                  )}
                 </TabsContent>
                 <TabsContent
                   value="twin"

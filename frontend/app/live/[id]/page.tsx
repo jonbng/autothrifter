@@ -24,6 +24,13 @@ export default async function LiveByIdPage({
     (Array.isArray(testParam) &&
       (testParam.includes("true") || testParam.includes("1")))
 
+  const devParam = sp.dev
+  const devMode =
+    devParam === "true" ||
+    devParam === "1" ||
+    (Array.isArray(devParam) &&
+      (devParam.includes("true") || devParam.includes("1")))
+
   const live = await getScanWithSimilarById(id)
 
   if (!live) {
@@ -37,6 +44,7 @@ export default async function LiveByIdPage({
         scan={live.scan}
         similar={live.similar}
         testDemo={testDemo}
+        devMode={devMode}
       />
     </main>
   )

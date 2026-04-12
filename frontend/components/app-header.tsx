@@ -42,7 +42,8 @@ export function AppHeader({ trailing }: { trailing?: React.ReactNode }) {
         setStarting(false)
         return
       }
-      router.push(`/live/${data.scan_id}`)
+      const qs = useLocalCam ? "?dev=true" : ""
+      router.push(`/live/${data.scan_id}${qs}`)
     } catch {
       setStarting(false)
     }

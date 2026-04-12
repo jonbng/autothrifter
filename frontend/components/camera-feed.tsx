@@ -5,6 +5,9 @@ import { useEffect, useMemo, useState } from "react"
 import { useRobotApiUrl } from "@/lib/robot-api"
 import { cn } from "@/lib/utils"
 
+/** Static path under `frontend/public/tmp` (typically symlinked to repo `tmp/hat-video.mp4`). */
+export const DEV_LOOP_VIDEO_SRC = "/tmp/hat-video.mp4"
+
 type Props = {
   /** Optional CSS class applied to the outer container. */
   className?: string
@@ -13,6 +16,31 @@ type Props = {
 }
 
 type Status = "idle" | "loading" | "live" | "error"
+
+/** Looped local file video for dev (`?dev=true`) — no robot API required. */
+export function DevLoopVideoFeed({ className }: { className?: string }) {
+  return (
+    <div
+      className={cn(
+        "relative min-h-0 overflow-hidden bg-black text-muted-foreground",
+        className
+      )}
+    >
+      <video
+        className="absolute inset-0 size-full object-cover"
+        src={DEV_LOOP_VIDEO_SRC}
+        autoPlay
+        loop
+        muted
+        playsInline
+      />
+      <div className="absolute top-2 left-2 flex items-center gap-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-medium tracking-wide text-white uppercase">
+        <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />
+        Dev
+      </div>
+    </div>
+  )
+}
 
 /**
  * Live MJPEG camera feed from the robot's FastAPI backend.

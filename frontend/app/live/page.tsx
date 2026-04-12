@@ -7,7 +7,20 @@ import { getLiveScan } from "@/lib/scan-data"
 export const dynamic = "force-dynamic"
 export const revalidate = 0
 
-export default async function LivePage() {
+export default async function LivePage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>
+}) {
+  const sp = searchParams ? await searchParams : {}
+  const devParam = sp.dev
+  const devMode =
+    devParam === "true" ||
+    devParam === "1" ||
+    (Array.isArray(devParam) &&
+      (devParam.includes("true") || devParam.includes("1")))
+  const devQs = devMode ? "?dev=true" : ""
+
   const live = await getLiveScan()
 
   if (!live) {
@@ -21,5 +34,5 @@ export default async function LivePage() {
     )
   }
 
-  redirect(`/live/${live.scan.id}`)
+  redirect(`/live/${live.scan.id}${devQs}`)
 }

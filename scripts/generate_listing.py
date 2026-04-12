@@ -100,9 +100,10 @@ class VintedListing(BaseModel):
     )
     category: str = Field(
         description=(
-            "Exact Danish leaf category name as it appears in the Vinted "
-            "catalog dropdown on vinted.dk. Examples: 'Jeans', 'T-shirts', "
-            "'Kjoler', 'Sneakers', 'Jakker'. Must be a leaf, not a parent."
+            "Exact Danish leaf category name as in the Vinted catalog on "
+            "vinted.dk. Prefer a name from the category whitelist in the system "
+            "prompt when it fits; otherwise another valid leaf. Must be a leaf, "
+            "not a parent category."
         )
     )
     condition: Literal[1, 2, 3, 4, 6] = Field(
@@ -148,6 +149,65 @@ class VintedListing(BaseModel):
     )
 
 
+# Common high-traffic Vinted.dk leaf names (see category_tree.txt). Injected
+# into the system prompt so the model picks `category` from this set when it
+# fits; otherwise another valid catalog leaf is acceptable.
+COMMON_LEAF_CATEGORIES: tuple[str, ...] = (
+    "Kapper og ponchoer",
+    "Duffelcoats",
+    "Trenchcoats",
+    "Hoodies og sweatshirts",
+    "Striktrøjer",
+    "Cardigans",
+    "Midikjoler",
+    "Denimkjoler",
+    "Skinnyjeans",
+    "Boyfriend-jeans",
+    "Jeans med lige ben",
+    "T-shirts",
+    "Bluser",
+    "Sneakers",
+    "Ankelstøvler",
+    "Ballerinaer",
+    "Løbesko",
+    "Håndtasker",
+    "Rygsække",
+    "Skuldertasker",
+    "Clutch-tasker",
+    "Solbriller",
+    "Parfume",
+    "Makeup",
+    "Ansigtspleje",
+    "Ensfarvede t-shirts",
+    "Cargo-shorts",
+    "Chino-shorts",
+    "Bærbare computere",
+    "Mobiltelefoner",
+    "Routere",
+    "Hovedtelefoner & in ear-høretelefoner",
+    "Bærbare højttalere",
+    "Action-kameraer",
+    "Etuier til mobiltelefoner",
+    "Fiktion",
+    "Vinylplader",
+    "Blu-ray",
+    "Brætspil",
+    "Puslespil",
+    "Akustiske guitarer",
+    "Kaffemaskiner",
+    "Støvsugere",
+    "Sengetøjsæt",
+    "Lysestager",
+    "Yogamåtter",
+    "Cykelhjelme",
+    "Tennisketsjere",
+    "Golftasker",
+    "Bikinier og tankinis",
+    "Hatte",
+)
+
+_CATEGORY_WHITELIST_TEXT = "\n".join(f"- {c}" for c in COMMON_LEAF_CATEGORIES)
+
 SYSTEM_PROMPT_BASE = (
     "You generate ready-to-post listings for vinted.dk from a single photo. "
     "Fill every field. Be honest about flaws. For `brand` and `material`, "
@@ -155,8 +215,12 @@ SYSTEM_PROMPT_BASE = (
     "actually visible — never invent them. For `size`, always pick a letter "
     "size from the allowed set (XXS, XS, S, M, L, XL, XXL, XXXL, 4XL, 5XL) "
     "based on the garment's cut and proportions; default to 'M' when "
-    "truly unsure. Never output numeric sizes or denim notation. The "
-    "category must be a real Danish leaf category from Vinted's catalog."
+    "truly unsure. Never output numeric sizes or denim notation.\n\n"
+    "For `category`, output the exact Danish leaf name as in Vinted's catalog. "
+    "Prefer the single best match from this list when the item fits one "
+    "(copy spelling exactly, including punctuation). If none apply, choose "
+    "another valid Vinted leaf category name.\n\n"
+    f"{_CATEGORY_WHITELIST_TEXT}"
 )
 
 SEARCH_QUERY_SYSTEM_PROMPT = (

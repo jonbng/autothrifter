@@ -1,5 +1,8 @@
 cookies.txt
 tmp/
+# Next.js static dev video symlink (see frontend/public/tmp/hat-video.mp4)
+!frontend/public/tmp/
+!frontend/public/tmp/hat-video.mp4
 .patchright-profile/
 # Python
 __pycache__/
