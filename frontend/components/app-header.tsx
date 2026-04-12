@@ -1,8 +1,12 @@
 "use client"
 
-import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { useState } from "react"
 
+import { Play } from "lucide-react"
+import Link from "next/link"
+import { usePathname, useRouter } from "next/navigation"
+
+import { getRobotApiUrl } from "@/lib/robot-api"
 import { cn } from "@/lib/utils"
 
 const LINKS = [

@@ -14,7 +14,7 @@ from typing import Annotated, Any
 import cv2
 import httpx
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -1595,14 +1595,19 @@ class TaskStartRequest(BaseModel):
 async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
     """Orchestrate: robot arm → camera snapshot → listing service.
 
-    Runs as a fire-and-forget asyncio task so the HTTP handler can return
-    immediately. Every meaningful state change is persisted to the Supabase
-    ``scans`` row so the frontend can poll for live progress.
+    Scheduled via BackgroundTasks so ``POST /task/start`` can return the
+    ``scan_id`` as soon as the row exists. Every meaningful state change is
+    persisted to the Supabase ``scans`` row so the frontend can poll for live
+    progress.
     """
     url, key = _supabase_config()
     db = await acreate_client(url, key)
 
     try:
+        infer_status = _inference.status()
+        if infer_status["status"] in ("loading", "running", "stopping"):
+            raise RuntimeError("Robot arm is busy")
+
         # 1 ── Start robot inference ──────────────────────────────────────
         infer_req = InferStartRequest(
             model=request.model,
@@ -1689,22 +1694,21 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
 
 
 @app.post("/task/start", status_code=202)
-async def start_task(request: TaskStartRequest, db: SupabaseDep):
+async def start_task(
+    request: TaskStartRequest,
+    db: SupabaseDep,
+    background_tasks: BackgroundTasks,
+):
     """Create a new scan and kick off the full pipeline.
 
     1. Creates a ``scans`` row in Supabase
-    2. Starts the robot arm (VLA inference) with the given task
-    3. Captures a camera snapshot partway through
-    4. Uploads the photo to Supabase storage
-    5. Forwards the image to the listing service for AI analysis
+    2. Returns 202 with ``scan_id`` immediately (pipeline runs after the
+       response is sent)
+    3. Starts the robot arm (VLA inference), snapshot, upload, listing service
 
-    Returns 202 immediately with the ``scan_id``.
-    Poll ``GET /task/{scan_id}`` for progress.
+    If the robot arm is already busy, the scan row is marked ``failed`` with an
+    error message (poll ``GET /task/{scan_id}`` or realtime).
     """
-    infer_status = _inference.status()
-    if infer_status["status"] in ("loading", "running", "stopping"):
-        raise HTTPException(status_code=409, detail="Robot arm is busy")
-
     result = await (
         db.table("scans")
         .insert({"status": "created", "model": request.listing_model})
@@ -1712,7 +1716,7 @@ async def start_task(request: TaskStartRequest, db: SupabaseDep):
     )
     scan_id = result.data[0]["id"]
 
-    asyncio.create_task(_run_task(scan_id, request))
+    background_tasks.add_task(_run_task, scan_id, request)
 
     return {"scan_id": scan_id, "status": "started"}
 
