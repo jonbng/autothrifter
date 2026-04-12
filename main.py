@@ -1646,7 +1646,7 @@ class _InferenceObservationPrefetcher:
             # Republish a camera frame into the MJPEG broadcaster so the
             # web UI stays live. Prefer the head cam; fall back to wrist
             # when running in wrist-only mode.
-            cam_frame = obs.get("head") or obs.get("wrist")
+            cam_frame = obs.get("head") if obs.get("head") is not None else obs.get("wrist")
             if cam_frame is not None:
                 try:
                     # lerobot's opencv camera returns BGR ndarrays.
