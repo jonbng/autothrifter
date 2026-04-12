@@ -2,10 +2,11 @@
 
 import { useState } from "react"
 
-import { Play } from "lucide-react"
+import { Play, Bot, Image } from "lucide-react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 
+import { Switch } from "@/components/ui/switch"
 import { getRobotApiUrl } from "@/lib/robot-api"
 import { cn } from "@/lib/utils"
 
@@ -18,6 +19,8 @@ export function AppHeader({ trailing }: { trailing?: React.ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
   const [starting, setStarting] = useState(false)
+  const [skipArm, setSkipArm] = useState(true)
+  const [useLocalCam, setUseLocalCam] = useState(true)
 
   const handleStartScan = async () => {
     if (starting) return
@@ -28,7 +31,7 @@ export function AppHeader({ trailing }: { trailing?: React.ReactNode }) {
       const res = await fetch(`${base}/task/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ skip_ai: skipArm, use_local_camera: useLocalCam }),
       })
       if (!res.ok) {
         setStarting(false)
@@ -92,6 +95,28 @@ export function AppHeader({ trailing }: { trailing?: React.ReactNode }) {
           <Play className="h-3 w-3" />
           {starting ? "Starting…" : "Start Scan"}
         </button>
+        <label className="flex items-center gap-1.5 cursor-pointer">
+          <Bot className={cn("h-3.5 w-3.5", skipArm ? "text-muted-foreground" : "text-emerald-500")} />
+          <Switch
+            checked={!skipArm}
+            onCheckedChange={(checked) => setSkipArm(!checked)}
+            className="scale-75"
+          />
+          <span className="text-muted-foreground text-[10px] font-medium select-none">
+            Robot arm
+          </span>
+        </label>
+        <label className="flex items-center gap-1.5 cursor-pointer">
+          <Image className={cn("h-3.5 w-3.5", useLocalCam ? "text-emerald-500" : "text-muted-foreground")} />
+          <Switch
+            checked={useLocalCam}
+            onCheckedChange={setUseLocalCam}
+            className="scale-75"
+          />
+          <span className="text-muted-foreground text-[10px] font-medium select-none">
+            Local image
+          </span>
+        </label>
       </div>
       {trailing != null ? (
         <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-4">

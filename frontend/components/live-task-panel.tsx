@@ -438,7 +438,7 @@ function LiveLeftColumn({
   const listingUnlocked =
     !testDemo ||
     pipelineStepIndex(status) >= LISTING_PHASE_START_IDX
-  const hasListingPreview = Boolean(scan.title?.trim())
+  const hasListingPreview = Boolean(scan.title?.trim() || scan.photos?.[0])
   const showListingCard = listingUnlocked && hasListingPreview
   const currentStepRef = useRef<HTMLLIElement>(null)
   const didMountScrollRef = useRef(false)
