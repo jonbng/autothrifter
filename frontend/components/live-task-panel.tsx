@@ -9,16 +9,22 @@ import {
   type ReactNode,
 } from "react"
 
-import { ChevronDown, ChevronUp } from "lucide-react"
-import { motion } from "motion/react"
+import { Check, ChevronDown, ChevronUp } from "lucide-react"
+import { AnimatePresence, motion } from "motion/react"
+import { useRouter } from "next/navigation"
 
 import { CameraFeed } from "@/components/camera-feed"
 import { SimilarItems } from "@/components/similar-items"
-import { ACTIVE_STEP_SCROLL_DURATION_MS, StepList } from "@/components/step-list"
+import {
+  scrollDurationMsForDelta,
+  StepList,
+  usePrefersReducedMotion,
+} from "@/components/step-list"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { URDFViewer } from "@/components/urdf-viewer"
-import { useRobotJoints } from "@/lib/robot-api"
+import { useScanRealtime } from "@/hooks/use-scan-realtime"
+import { getRobotApiUrl, useRobotJoints } from "@/lib/robot-api"
 import {
   CONDITION_LABELS,
   PIPELINE_STEPS,
@@ -59,6 +65,18 @@ const LIVE_PANEL_TRANSITION = {
   mass: 0.72,
 }
 
+/** Matches step-list / modern panel motion — slow end, no snap */
+const similarHeadingEase: [number, number, number, number] = [0.16, 1, 0.3, 1]
+
+/** Floating listing card — slide up without layout thrash (transform-only; stable scroll overlap) */
+const LISTING_CARD_ENTRANCE = {
+  type: "spring" as const,
+  stiffness: 380,
+  damping: 34,
+  mass: 0.78,
+  delay: 0.5  ,
+}
+
 function fallbackCardOverlapPx(): number {
   if (typeof window === "undefined") return 352
   return Math.min(22 * 16, window.innerHeight * 0.52)
@@ -80,12 +98,11 @@ function easeInOutCubic(t: number) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
 }
 
-function scrollActiveStepAboveOverlay(
+function computeScrollTarget(
   scrollEl: HTMLElement,
   stepEl: HTMLElement,
-  overlapPx: number,
-  opts: { smooth: boolean; isCancelled?: () => boolean }
-) {
+  overlapPx: number
+): number {
   const gapPx = 10
   const cRect = scrollEl.getBoundingClientRect()
   const sRect = stepEl.getBoundingClientRect()
@@ -95,33 +112,179 @@ function scrollActiveStepAboveOverlay(
   const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight)
   const minScrollForBottom =
     stepBottom - scrollEl.clientHeight + overlapPx + gapPx
-  const nextTop = Math.min(Math.max(0, minScrollForBottom), maxScroll)
+  return Math.min(Math.max(0, minScrollForBottom), maxScroll)
+}
+
+type ScrollHandle = { updateTarget: (overlapPx: number) => void }
+
+function scrollActiveStepAboveOverlay(
+  scrollEl: HTMLElement,
+  stepEl: HTMLElement,
+  overlapPx: number,
+  opts: {
+    smooth: boolean
+    /** When set, duration is derived from scroll distance using step-list tuning. */
+    durationKind?: "step" | "reserve"
+    durationMs?: number
+    isCancelled?: () => boolean
+  }
+): ScrollHandle {
+  let target = computeScrollTarget(scrollEl, stepEl, overlapPx)
+
+  const updateTarget = (nextOverlapPx: number) => {
+    target = computeScrollTarget(scrollEl, stepEl, nextOverlapPx)
+  }
 
   if (!opts.smooth) {
-    scrollEl.scrollTo({ top: nextTop, behavior: "instant" })
-    return
+    scrollEl.scrollTo({ top: target, behavior: "instant" })
+    return { updateTarget }
   }
 
   const start = scrollEl.scrollTop
-  const delta = nextTop - start
-  if (Math.abs(delta) < 0.5) return
+  const initialDelta = target - start
+  if (Math.abs(initialDelta) < 0.5) return { updateTarget }
 
-  const duration = ACTIVE_STEP_SCROLL_DURATION_MS
+  const duration =
+    opts.durationMs ??
+    scrollDurationMsForDelta(initialDelta, opts.durationKind ?? "step")
   const t0 = performance.now()
 
   const tick = (now: number) => {
     if (opts.isCancelled?.()) return
     const elapsed = now - t0
     const u = Math.min(1, elapsed / duration)
-    scrollEl.scrollTop = start + delta * easeInOutCubic(u)
+    const eased = easeInOutCubic(u)
+    // Lerp from start toward the (possibly updated) target
+    scrollEl.scrollTop = start + (target - start) * eased
     if (u < 1) requestAnimationFrame(tick)
   }
   requestAnimationFrame(tick)
+  return { updateTarget }
+}
+
+/** Backdrop + card entrance for the posted-success overlay. */
+const OVERLAY_BACKDROP_TRANSITION = {
+  duration: 0.5,
+  ease: [0.16, 1, 0.3, 1] as [number, number, number, number],
+}
+
+const OVERLAY_CARD_TRANSITION = {
+  type: "spring" as const,
+  stiffness: 320,
+  damping: 32,
+  mass: 0.85,
+}
+
+function SuccessOverlay({
+  scan,
+  prefersReducedMotion,
+}: {
+  scan: Scan
+  prefersReducedMotion: boolean
+}) {
+  const router = useRouter()
+  const [starting, setStarting] = useState(false)
+
+  const handleNewScan = async () => {
+    if (starting) return
+    setStarting(true)
+    try {
+      const base = getRobotApiUrl()?.replace(/\/$/, "") ?? ""
+      const res = await fetch(`${base}/new-scan`, { method: "POST" })
+      const data = await res.json()
+      router.push(`/live/${data.id}`)
+    } catch {
+      setStarting(false)
+    }
+  }
+
+  return (
+    <motion.div
+      className="absolute inset-0 z-[100] flex items-center justify-center p-4"
+      initial={prefersReducedMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={OVERLAY_BACKDROP_TRANSITION}
+    >
+      {/* Dimmed + blurred backdrop */}
+      <div className="absolute inset-0 bg-background/60 backdrop-blur-xl dark:bg-black/70" />
+
+      {/* Centered content */}
+      <motion.div
+        className="relative z-10 flex w-full max-w-xl flex-col items-center gap-8"
+        initial={prefersReducedMotion ? false : { opacity: 0, y: 40, scale: 0.95 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, scale: 0.95 }}
+        transition={prefersReducedMotion ? { duration: 0 } : OVERLAY_CARD_TRANSITION}
+      >
+        {/* Success badge & Header */}
+        <div className="flex flex-col items-center gap-5">
+          <div className="relative">
+            {/* Halo ring */}
+            <motion.div
+              className="absolute inset-0 rounded-full bg-emerald-500/20 blur-2xl"
+              initial={{ scale: 0.8, opacity: 0 }}
+              animate={{ scale: 1.5, opacity: 1 }}
+              transition={{ delay: 0.2, duration: 2, repeat: Infinity, repeatType: "reverse" }}
+            />
+            <div className="relative flex h-20 w-20 items-center justify-center rounded-full bg-emerald-500 shadow-xl shadow-emerald-500/40">
+              <Check className="h-10 w-10 text-white stroke-[3]" />
+            </div>
+          </div>
+          <div className="text-center">
+            <h2 className="text-3xl font-bold tracking-tight text-foreground dark:text-white">
+              Listed on Vinted
+            </h2>
+            <p className="mt-2 text-base text-muted-foreground">
+              Your item is now live and visible to millions of buyers.
+            </p>
+          </div>
+        </div>
+
+        {/* Highlighted Product Result */}
+        <div className="w-full">
+          <motion.div
+            className="overflow-hidden rounded-2xl border border-border/50 bg-card shadow-[0_32px_64px_-16px_rgba(0,0,0,0.15)] dark:shadow-[0_32px_64px_-16px_rgba(0,0,0,0.4)]"
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.3 }}
+          >
+            <ProductCard scan={scan} posted />
+          </motion.div>
+        </div>
+
+        {/* Action buttons */}
+        <div className="flex w-full flex-col gap-4 sm:flex-row sm:justify-center">
+          <Button
+            onClick={handleNewScan}
+            disabled={starting}
+            size="lg"
+            className="h-13 flex-1 rounded-xl px-8 text-base font-semibold shadow-lg shadow-primary/25 sm:max-w-[240px]"
+          >
+            {starting ? "Initializing…" : "Start next scan"}
+          </Button>
+          <Button
+            variant="outline"
+            size="lg"
+            onClick={() => router.push("/")}
+            className="h-13 flex-1 rounded-xl border-border bg-background px-8 text-base font-medium shadow-sm hover:bg-muted sm:max-w-[240px]"
+          >
+            Back to overview
+          </Button>
+        </div>
+      </motion.div>
+    </motion.div>
+  )
 }
 
 export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
   const [demoStepIdx, setDemoStepIdx] = useState(0)
   const joints = useRobotJoints()
+  const realtime = useScanRealtime(scan, similar)
+
+  // Use realtime data unless in test-demo mode.
+  const liveScan = testDemo ? scan : realtime.scan
+  const liveSimilar = testDemo ? similar : realtime.similar
 
   useEffect(() => {
     if (!testDemo) return
@@ -133,7 +296,14 @@ export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
 
   const status: ScanStatus = testDemo
     ? PIPELINE_STEPS[demoStepIdx]!
-    : scan.status
+    : liveScan.status
+  /** In test demo, omit fetched comps until the pipeline reaches search — matches real timing. */
+  const similarForRightColumn =
+    testDemo && pipelineStepIndex(status) < COMPS_PHASE_START_IDX
+      ? []
+      : liveSimilar
+  const isPosted = status === "posted"
+  const prefersReducedMotion = usePrefersReducedMotion()
   const [leftPct, setLeftPct] = useState(50)
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -176,7 +346,7 @@ export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
       style={{ ["--live-left-pct" as string]: `${leftPct}%` }}
     >
       <section className="flex min-h-0 min-w-0 w-full shrink-0 flex-1 flex-col bg-background lg:w-[var(--live-left-pct)] lg:min-w-[22%] lg:max-w-[78%] lg:flex-none">
-        <LiveLeftColumn scan={scan} status={status} testDemo={testDemo} />
+        <LiveLeftColumn scan={liveScan} status={status} testDemo={testDemo} />
       </section>
 
       <div
@@ -204,12 +374,21 @@ export function LiveTaskPanel({ scan, similar, testDemo = false }: Props) {
 
       <aside className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
         <LiveRightColumn
-          similar={similar}
+          similar={similarForRightColumn}
           joints={joints}
           status={status}
           testDemo={testDemo}
         />
       </aside>
+
+      <AnimatePresence>
+        {isPosted && (
+          <SuccessOverlay
+            scan={liveScan}
+            prefersReducedMotion={prefersReducedMotion}
+          />
+        )}
+      </AnimatePresence>
     </div>
   )
 }
@@ -255,59 +434,93 @@ function LiveLeftColumn({
   const listingUnlocked =
     !testDemo ||
     pipelineStepIndex(status) >= LISTING_PHASE_START_IDX
+  const hasListingPreview = Boolean(scan.title?.trim())
+  const showListingCard = listingUnlocked && hasListingPreview
   const currentStepRef = useRef<HTMLLIElement>(null)
   const didMountScrollRef = useRef(false)
   const prevStatusRef = useRef(status)
+  const prevBottomReserveRef = useRef<number | null>(null)
+  const scrollHandleRef = useRef<ScrollHandle | null>(null)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
   const [measuredOverlapPx, setMeasuredOverlapPx] = useState(0)
+  const prefersReducedMotion = usePrefersReducedMotion()
 
   useLayoutEffect(() => {
+    if (!showListingCard) {
+      setMeasuredOverlapPx(0)
+      return
+    }
     const scrollEl = scrollAreaRef.current
     const overlayEl = overlayRef.current
     if (!scrollEl || !overlayEl) return
 
+    let rafId: number | null = null
     const update = () => {
-      const h = scrollViewportOverlapPx(scrollEl, overlayEl)
-      setMeasuredOverlapPx((prev) => (prev === h ? prev : h))
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        const h = scrollViewportOverlapPx(scrollEl, overlayEl)
+        setMeasuredOverlapPx((prev) => (prev === h ? prev : h))
+      })
     }
 
     update()
     const ro = new ResizeObserver(update)
     ro.observe(scrollEl)
     ro.observe(overlayEl)
-    return () => ro.disconnect()
-  }, [])
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      ro.disconnect()
+    }
+  }, [showListingCard])
 
-  const bottomReservePx =
-    measuredOverlapPx > 0 ? measuredOverlapPx : fallbackCardOverlapPx()
+  const bottomReservePx = !showListingCard
+    ? 0
+    : measuredOverlapPx > 0
+      ? measuredOverlapPx
+      : fallbackCardOverlapPx()
 
   useLayoutEffect(() => {
     const scrollEl = scrollAreaRef.current
     const stepEl = currentStepRef.current
     if (!scrollEl || !stepEl) return
 
-    const reduceMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
     const statusChanged = prevStatusRef.current !== status
+    const reserveChanged =
+      prevBottomReserveRef.current !== null &&
+      prevBottomReserveRef.current !== bottomReservePx
     prevStatusRef.current = status
+    prevBottomReserveRef.current = bottomReservePx
+
+    // If a scroll animation is already running, just retarget it — don't cancel & restart.
+    if (!statusChanged && reserveChanged && scrollHandleRef.current) {
+      scrollHandleRef.current.updateTarget(bottomReservePx)
+      return
+    }
 
     const smooth =
-      !reduceMotion &&
+      !prefersReducedMotion &&
       didMountScrollRef.current &&
-      statusChanged
+      (statusChanged || reserveChanged)
 
     let cancelled = false
-    scrollActiveStepAboveOverlay(scrollEl, stepEl, bottomReservePx, {
-      smooth,
-      isCancelled: () => cancelled,
-    })
+    scrollHandleRef.current = scrollActiveStepAboveOverlay(
+      scrollEl,
+      stepEl,
+      bottomReservePx,
+      {
+        smooth,
+        durationKind: statusChanged ? "step" : "reserve",
+        isCancelled: () => cancelled,
+      }
+    )
     didMountScrollRef.current = true
     return () => {
       cancelled = true
+      scrollHandleRef.current = null
     }
-  }, [status, bottomReservePx])
+  }, [status, bottomReservePx, prefersReducedMotion])
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -315,10 +528,12 @@ function LiveLeftColumn({
         ref={scrollAreaRef}
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 sm:px-5 sm:pt-5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-          measuredOverlapPx <= 0 && "pb-[min(22rem,52vh)]"
+          showListingCard &&
+            measuredOverlapPx <= 0 &&
+            "pb-[min(22rem,52vh)]"
         )}
         style={
-          measuredOverlapPx > 0
+          showListingCard && measuredOverlapPx > 0
             ? { paddingBottom: measuredOverlapPx }
             : undefined
         }
@@ -344,29 +559,34 @@ function LiveLeftColumn({
         <StepList currentStatus={status} currentStepRef={currentStepRef} />
       </div>
 
-      <div
-        ref={overlayRef}
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background/80 via-background/40 to-transparent pt-24 pb-6 sm:pb-8"
-      >
-        <div className="pointer-events-auto mx-4 min-w-0 overflow-hidden rounded-xl border border-border/60 bg-background shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.07),0_0_28px_-8px_rgb(0_0_0_/_0.04)] dark:shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.275),0_0_28px_-8px_rgb(0_0_0_/_0.175)] sm:mx-6">
-          <ProductCard
-            scan={scan}
-            gateMarketplaceFields={testDemo && !listingUnlocked}
-          />
+      {showListingCard ? (
+        <div
+          ref={overlayRef}
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-background/80 via-background/40 to-transparent pt-24 pb-4 sm:pb-5"
+        >
+          <div className="pointer-events-auto w-full min-w-0 px-4 sm:px-5">
+            <motion.div
+              className="min-w-0 overflow-hidden rounded-xl border border-border/60 bg-background shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.07),0_0_28px_-8px_rgb(0_0_0_/_0.04)] dark:shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.275),0_0_28px_-8px_rgb(0_0_0_/_0.175)]"
+              initial={
+                prefersReducedMotion ? false : { opacity: 0, y: 28 }
+              }
+              animate={{ opacity: 1, y: 0 }}
+              transition={
+                prefersReducedMotion
+                  ? { duration: 0 }
+                  : LISTING_CARD_ENTRANCE
+              }
+            >
+              <ProductCard scan={scan} />
+            </motion.div>
+          </div>
         </div>
-      </div>
+      ) : null}
     </div>
   )
 }
 
-function ProductCard({
-  scan,
-  gateMarketplaceFields = false,
-}: {
-  scan: Scan
-  /** When true (`?test=true` before listing draft), hide title/price/description. */
-  gateMarketplaceFields?: boolean
-}) {
+function ProductCard({ scan, posted = false }: { scan: Scan; posted?: boolean }) {
   const condition =
     scan.condition != null ? CONDITION_LABELS[scan.condition] : null
 
@@ -383,14 +603,16 @@ function ProductCard({
   const visibleDetails = details.filter(([, v]) => Boolean(v)).slice(0, 6)
 
   return (
-    <div className="flex min-w-0 flex-col sm:flex-row">
+    <div className={cn(
+      "flex min-w-0 flex-col gap-4 p-4 sm:flex-row sm:gap-6 sm:p-5",
+      posted && "bg-gradient-to-br from-background to-emerald-50/20 dark:to-emerald-950/10"
+    )}>
       {/* Image Section */}
-      <div className="w-full min-w-0 shrink-0 p-3 sm:w-auto sm:self-start sm:p-4">
+      <div className="w-full min-w-0 shrink-0 sm:w-auto">
         <div
           className={cn(
-            "relative mx-auto w-full min-w-0 max-w-[8rem] overflow-hidden rounded-lg bg-muted/30",
-            /* explicit 4:5 heights — iPad Safari often collapses padding-aspect + abspos img in flex */
-            "h-40 sm:mx-0 sm:max-w-none sm:h-40 sm:w-32 sm:shrink-0 md:h-[11.25rem] md:w-36 lg:h-[12.5rem] lg:w-40 xl:h-60 xl:w-48"
+            "relative mx-auto w-full min-w-0 max-w-[10rem] overflow-hidden rounded-xl bg-muted/50 shadow-sm",
+            "h-48 sm:mx-0 sm:max-w-none sm:h-44 sm:w-36 md:h-52 md:w-44 lg:h-56 lg:w-48 xl:h-64 xl:w-56"
           )}
         >
           {scan.photos?.[0] ? (
@@ -402,22 +624,34 @@ function ProductCard({
             />
           ) : (
             <div className="absolute inset-0 flex items-center justify-center">
-              <div className="h-8 w-8 rounded-full border border-dashed border-muted-foreground/30" />
+              <div className="h-10 w-10 rounded-full border border-dashed border-muted-foreground/30 animate-pulse" />
             </div>
           )}
 
-          {/* Mobile Badge Overlay */}
-          <div className="absolute top-3 left-3 sm:hidden">
-            <span className="rounded-md bg-background/95 px-2 py-1 text-xs font-medium text-foreground shadow-sm backdrop-blur-md">
-              Live Scan
-            </span>
+          {/* Status Badge Overlay */}
+          <div className="absolute top-3 left-3">
+             <span className={cn(
+               "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider shadow-sm backdrop-blur-md",
+               posted 
+                 ? "bg-emerald-500/90 text-white" 
+                 : "bg-background/95 text-foreground"
+             )}>
+                {posted ? (
+                  <>
+                    <Check className="size-3 stroke-[3]" />
+                    Live
+                  </>
+                ) : (
+                  "Scanning"
+                )}
+             </span>
           </div>
 
-          {/* Price Badge for mobile */}
-          {!gateMarketplaceFields && scan.price ? (
+          {/* Price Badge Overlay */}
+          {scan.price ? (
             <div className="absolute bottom-3 right-3 sm:hidden">
-              <div className="rounded-md bg-background/95 px-2.5 py-1 shadow-sm backdrop-blur-md">
-                <span className="text-sm font-medium text-foreground">
+              <div className="rounded-lg bg-background/95 px-3 py-1.5 shadow-md backdrop-blur-md border border-white/10">
+                <span className="text-base font-bold text-foreground tabular-nums">
                   {scan.price} DKK
                 </span>
               </div>
@@ -427,86 +661,58 @@ function ProductCard({
       </div>
 
       {/* Info Section */}
-      <div className="flex min-w-0 flex-1 flex-col p-5">
-        <div className="mb-4 flex items-start justify-between gap-4">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="mb-5 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="mb-1.5 flex items-center gap-2">
-              <span className="flex h-2 w-2 rounded-full bg-blue-500" />
-              <span className="text-xs font-medium text-muted-foreground">
-                Scanning in progress
+            <div className="mb-2 flex items-center gap-2">
+              <span
+                className={cn(
+                  "flex h-2 w-2 rounded-full",
+                  posted ? "bg-emerald-500 animate-pulse" : "bg-blue-500"
+                )}
+              />
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {posted ? "Posted to Vinted" : "Analysis in progress"}
               </span>
             </div>
-            {gateMarketplaceFields ? (
-              <div className="rounded-lg border border-dashed border-border/70 bg-muted/15 px-3 py-3">
-                <p className="text-sm font-medium text-muted-foreground">
-                  Listing not available yet
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground/80">
-                  Title, price, and description appear on this card once drafting
-                  begins.
-                </p>
-              </div>
-            ) : (
-              <h3 className="text-lg font-semibold tracking-tight text-foreground line-clamp-2">
-                {scan.title ?? "Identifying item…"}
-              </h3>
-            )}
+            <h3 className="text-xl font-bold tracking-tight text-foreground line-clamp-2 md:text-2xl">
+              {scan.title ?? ""}
+            </h3>
           </div>
 
-          {!gateMarketplaceFields && scan.price ? (
+          {scan.price ? (
             <div className="hidden shrink-0 text-right sm:block">
-              <div className="text-xl font-semibold tracking-tight text-foreground">
+              <div className="text-2xl font-bold tracking-tight text-foreground tabular-nums">
                 {scan.price}
               </div>
-              <div className="text-xs text-muted-foreground">DKK</div>
+              <div className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">DKK</div>
             </div>
           ) : null}
         </div>
 
-        {/* Clean Details Grid */}
-        {visibleDetails.length > 0 && (
-          <div className="mb-4 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+        {/* Details Grid */}
+        {visibleDetails.length > 0 ? (
+          <div className="mb-6 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3">
             {visibleDetails.map(([label, value]) => (
               <div key={label} className="min-w-0">
-                <dt className="text-[11px] font-medium text-muted-foreground">
+                <dt className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground/70">
                   {label}
                 </dt>
-                <dd className="truncate text-sm text-foreground">{value}</dd>
+                <dd className="mt-0.5 truncate text-sm font-medium text-foreground">{value}</dd>
               </div>
             ))}
           </div>
-        )}
+        ) : null}
 
         {/* Description */}
-        {!gateMarketplaceFields && scan.description ? (
-          <div className="mt-auto border-t border-border/50 pt-4">
-            <p className="line-clamp-2 text-sm text-foreground/80">
-              {scan.description}
+        {scan.description ? (
+          <div className="mt-auto border-t border-border/40 pt-5">
+            <p className="line-clamp-2 text-sm leading-relaxed text-foreground/70 italic">
+              &ldquo;{scan.description}&rdquo;
             </p>
           </div>
         ) : null}
       </div>
-    </div>
-  )
-}
-
-
-function TestSectionUnavailable({
-  title,
-  description,
-}: {
-  title: string
-  description: string
-}) {
-  return (
-    <div
-      className="flex min-h-[8.5rem] flex-col items-center justify-center rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-8 text-center"
-      role="status"
-    >
-      <p className="text-sm font-medium text-muted-foreground">{title}</p>
-      <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground/80">
-        {description}
-      </p>
     </div>
   )
 }
@@ -578,6 +784,8 @@ function LiveRightColumn({
       </span>
     ) : null
 
+  const showSimilarProductsSection = similar.length > 0
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
@@ -592,25 +800,25 @@ function LiveRightColumn({
             : undefined
         }
       >
-        <div className="min-w-0 space-y-3">
-          <PanelHeading
-            eyebrow="Market"
-            title="Similar products"
-            afterTitle={testDemo ? similarHeadingExtraTest : similarHeadingExtra}
-          />
-          {testDemo && !compsUnlocked ? (
-            <TestSectionUnavailable
-              title="Not available yet"
-              description={
-                stepIdx < COMPS_PHASE_START_IDX
-                  ? "Comparable listings appear once the pipeline reaches the search step."
-                  : "Comparables are folded away while the listing is drafted and published."
-              }
-            />
-          ) : (
+        {showSimilarProductsSection ? (
+          <div className="min-w-0 space-y-3">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{
+                duration: 0.924,
+                ease: similarHeadingEase,
+              }}
+            >
+              <PanelHeading
+                eyebrow="Market"
+                title="Similar products"
+                afterTitle={testDemo ? similarHeadingExtraTest : similarHeadingExtra}
+              />
+            </motion.div>
             <SimilarItems items={similar} />
-          )}
-        </div>
+          </div>
+        ) : null}
       </div>
 
       <div
@@ -679,30 +887,30 @@ function LiveRightColumn({
               <div className="flex h-9 w-fit max-w-full shrink-0 items-stretch overflow-hidden rounded-full border border-border/60 bg-muted/80 shadow-sm backdrop-blur-md dark:bg-muted/60">
                 <TabsList
                   variant="default"
-                  className="!h-9 w-fit min-w-0 shrink-0 items-stretch gap-0 rounded-none border-0 bg-transparent p-0 shadow-none"
+                  className="inline-flex !h-full min-h-0 w-fit min-w-0 shrink-0 items-stretch gap-0 rounded-none border-0 bg-transparent p-0.5 shadow-none"
                 >
                   <TabsTrigger
                     value="camera"
-                    className="flex h-9 shrink-0 items-center justify-center rounded-full px-3 py-0 text-xs leading-none after:hidden"
+                    className="flex h-full min-h-0 shrink-0 items-center justify-center rounded-full px-2.5 py-0 text-xs leading-none after:hidden"
                   >
                     Camera
                   </TabsTrigger>
                   <TabsTrigger
                     value="twin"
-                    className="flex h-9 shrink-0 items-center justify-center rounded-full px-3 py-0 text-xs leading-none after:hidden"
+                    className="flex h-full min-h-0 shrink-0 items-center justify-center rounded-full px-2.5 py-0 text-xs leading-none after:hidden"
                   >
                     Digital twin
                   </TabsTrigger>
                 </TabsList>
                 <div
-                  className="w-px shrink-0 self-stretch bg-border/70"
+                  className="h-5 w-px shrink-0 self-center bg-border/70"
                   aria-hidden
                 />
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-lg"
-                  className="size-9 shrink-0 rounded-none border-0 p-0 shadow-none hover:bg-background/60"
+                  size="icon"
+                  className="flex h-full min-h-0 w-9 shrink-0 items-center justify-center rounded-none border-0 shadow-none hover:bg-background/60"
                   aria-expanded={livePanelExpanded}
                   aria-label={
                     livePanelExpanded

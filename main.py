@@ -81,6 +81,13 @@ async def supabase_health(db: SupabaseDep):
     return {"connected": db is not None}
 
 
+@app.post("/new-scan")
+async def start_scan(db: SupabaseDep):
+    result = await db.table("scans").insert({}).execute()
+    scan = result.data[0]
+    return {"id": scan["id"]}
+
+
 # ---------------------------------------------------------------------------
 # Camera streaming
 # ---------------------------------------------------------------------------
