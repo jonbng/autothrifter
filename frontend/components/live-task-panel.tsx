@@ -25,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { URDFViewer } from "@/components/urdf-viewer"
 import { useScanRealtime } from "@/hooks/use-scan-realtime"
 import { getRobotApiUrl, useRobotJoints } from "@/lib/robot-api"
+import { useScanSettings } from "@/lib/scan-settings"
 import {
   CONDITION_LABELS,
   PIPELINE_STEPS,
@@ -188,6 +189,7 @@ function SuccessOverlay({
 }) {
   const router = useRouter()
   const [starting, setStarting] = useState(false)
+  const { skipArm, useLocalCam } = useScanSettings()
 
   const handleNewScan = async () => {
     if (starting) return
@@ -197,10 +199,10 @@ function SuccessOverlay({
       const res = await fetch(`${base}/task/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ skip_ai: skipArm, use_local_camera: useLocalCam }),
       })
       const data = await res.json()
-      const qs = devMode ? "?dev=true" : ""
+      const qs = useLocalCam ? "?dev=true" : ""
       router.push(`/live/${data.scan_id}${qs}`)
     } catch {
       setStarting(false)

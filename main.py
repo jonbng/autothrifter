@@ -320,7 +320,7 @@ class _CameraBroadcaster:
 
 _camera = _CameraBroadcaster(_CAMERA_INDEX)
 
-_LOCAL_IMAGE_PATH = Path(__file__).parent / "hat.jpg"
+_LOCAL_IMAGE_PATH = Path("/tmp/hat.jpeg")
 
 
 def _read_local_image() -> bytes:
@@ -1840,6 +1840,8 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
         # 3 ── Capture camera snapshot ────────────────────────────────────
         logger.info("task %s: capturing snapshot", scan_id[:8])
         if request.use_local_camera:
+            logger.info("task %s: waiting 25s for local image to be ready", scan_id[:8])
+            await asyncio.sleep(25)
             frame_bytes = await asyncio.to_thread(_read_local_image)
         else:
             frame_bytes = await asyncio.to_thread(_camera.snapshot)
