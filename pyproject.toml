@@ -14,12 +14,14 @@ dependencies = [
     "scipy>=1.17.1",
     "anthropic>=0.94.0",
     "transformers>=4.44.0",
+    "torch>=2.11.0",
 ]
 
 [[tool.uv.index]]
-name = "nvidia"
-url = "https://pypi.nvidia.com"
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [tool.uv.sources]
 lerobot_robot_trlc_dk1 = { path = "trlc-dk1", editable = true }
-torch = { index = "nvidia" }
+torch = { index = "pytorch-cu130" }
