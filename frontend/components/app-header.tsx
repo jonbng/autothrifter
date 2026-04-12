@@ -19,8 +19,8 @@ export function AppHeader({ trailing }: { trailing?: React.ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
   const [starting, setStarting] = useState(false)
-  const [skipArm, setSkipArm] = useState(true)
-  const [useLocalCam, setUseLocalCam] = useState(true)
+  const [skipArm, setSkipArm] = useState(false)
+  const [useLocalCam, setUseLocalCam] = useState(false)
 
   const handleStartScan = async () => {
     if (starting) return
