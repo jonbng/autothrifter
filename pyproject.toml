@@ -13,6 +13,7 @@ dependencies = [
     "lerobot_robot_trlc_dk1",
     "scipy>=1.17.1",
     "anthropic>=0.94.0",
+    "transformers>=4.44.0",
 ]
 
 [tool.uv.sources]

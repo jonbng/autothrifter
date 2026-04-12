@@ -1653,7 +1653,9 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
 
         # Wait for inference to transition from "loading" to "running" so
         # the snapshot timer starts *after* the robot is actually moving.
-        for _ in range(300):  # up to ~60 s for model load
+        # First run may download the model (several GB), so allow up to
+        # 10 minutes.
+        for _ in range(6000):  # up to ~600 s (10 min)
             infer_status = _inference.status()
             if infer_status["status"] == "running":
                 break
@@ -1661,7 +1663,7 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
                 raise RuntimeError(
                     f"Inference failed to start: {infer_status.get('message', 'unknown')}"
                 )
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.1)
         else:
             raise RuntimeError("Timed out waiting for inference to start")
 
