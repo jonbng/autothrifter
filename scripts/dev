@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Run the FastAPI backend and Next.js frontend together with hot reload.
+"""Run all three services together with hot reload.
 
-Output from both is prefixed (`[api]` / `[web]`) and streamed live. Ctrl-C, or
-either child exiting on its own, stops both — we put each child in its own
-process group via ``start_new_session`` so a single ``killpg`` takes down the
-whole tree (uv -> fastapi -> uvicorn reloader -> worker; bun -> next-server).
+  [api]     main FastAPI backend (robot/camera)   — port 8000
+  [listing] listing generation FastAPI service     — port 8001
+  [web]     Next.js frontend                       — port 3000
+
+Output from each is prefixed and streamed live. Ctrl-C, or any child exiting on
+its own, stops all — we put each child in its own process group via
+``start_new_session`` so a single ``killpg`` takes down the whole tree.
 """
 
 from __future__ import annotations
@@ -19,10 +22,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 API_HOST = os.environ.get("API_HOST", "0.0.0.0")
 API_PORT = os.environ.get("API_PORT", "8000")
+LISTING_HOST = os.environ.get("LISTING_HOST", "0.0.0.0")
+LISTING_PORT = os.environ.get("LISTING_PORT", "8001")
 WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")
 WEB_PORT = os.environ.get("WEB_PORT", "3000")
 
 CYAN = "\033[36m"
+YELLOW = "\033[33m"
 MAGENTA = "\033[35m"
 RESET = "\033[0m"
 
@@ -58,21 +64,28 @@ async def main() -> int:
     # `path.parents` (which is absolute), so relative exclude paths silently
     # fail to match — pass absolute paths.
     exclude_dirs = [REPO_ROOT / "frontend", REPO_ROOT / ".venv", REPO_ROOT / ".git"]
-    api_argv = [
-        "uv", "run", "uvicorn", "main:app",
-        "--reload",
-        "--reload-dir", str(REPO_ROOT),
-        "--host", API_HOST,
-        "--port", API_PORT,
-    ]
-    for d in exclude_dirs:
-        api_argv.extend(["--reload-exclude", str(d)])
-    api = await spawn(api_argv, REPO_ROOT)
+
+    def uvicorn_argv(module: str, host: str, port: str) -> list[str]:
+        argv = [
+            "uv", "run", "uvicorn", module,
+            "--reload",
+            "--reload-dir", str(REPO_ROOT),
+            "--host", host,
+            "--port", port,
+        ]
+        for d in exclude_dirs:
+            argv.extend(["--reload-exclude", str(d)])
+        return argv
+
+    api = await spawn(uvicorn_argv("main:app", API_HOST, API_PORT), REPO_ROOT)
+    listing = await spawn(
+        uvicorn_argv("listing_service:app", LISTING_HOST, LISTING_PORT), REPO_ROOT,
+    )
     web = await spawn(
         ["bun", "run", "dev", "--hostname", WEB_HOST, "--port", WEB_PORT],
         REPO_ROOT / "frontend",
     )
-    children = [("api", CYAN, api), ("web", MAGENTA, web)]
+    children = [("api", CYAN, api), ("listing", YELLOW, listing), ("web", MAGENTA, web)]
 
     shutting_down = False
 
