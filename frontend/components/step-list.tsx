@@ -14,8 +14,46 @@ import {
   statusIndex,
 } from "@/lib/scans"
 
-/** Duration for the sidebar scroll that keeps the active step above the bottom overlay. */
-export const ACTIVE_STEP_SCROLL_DURATION_MS = 1200
+/** Applied to distance-based scroll durations in `scrollDurationMsForDelta`. */
+const SCROLL_SMOOTH_DURATION_SCALE = 1.5
+
+/** Longest scroll animation when the active pipeline step changes (large vertical jump), after scale. */
+export const ACTIVE_STEP_SCROLL_MAX_MS = Math.round(1200 * SCROLL_SMOOTH_DURATION_SCALE)
+
+const ACTIVE_STEP_SCROLL_MIN_MS = 380
+const ACTIVE_STEP_SCROLL_REF_DELTA_PX = 520
+const ACTIVE_STEP_SCROLL_MAX_MS_BASE = 1200
+
+const RESERVE_SCROLL_MAX_MS_BASE = 720
+const RESERVE_SCROLL_MIN_MS = 260
+const RESERVE_SCROLL_REF_DELTA_PX = 240
+
+/**
+ * Scroll duration scales with how far the scroll container must move so small nudges feel quick and long step-to-step jumps stay readable.
+ */
+export function scrollDurationMsForDelta(
+  deltaPx: number,
+  kind: "step" | "reserve"
+): number {
+  const d = Math.abs(deltaPx)
+  if (kind === "reserve") {
+    if (d < 0.5) {
+      return Math.round(RESERVE_SCROLL_MIN_MS * SCROLL_SMOOTH_DURATION_SCALE)
+    }
+    const t = Math.min(1, d / RESERVE_SCROLL_REF_DELTA_PX)
+    const base =
+      RESERVE_SCROLL_MIN_MS + t * (RESERVE_SCROLL_MAX_MS_BASE - RESERVE_SCROLL_MIN_MS)
+    return Math.round(base * SCROLL_SMOOTH_DURATION_SCALE)
+  }
+  if (d < 0.5) {
+    return Math.round(ACTIVE_STEP_SCROLL_MIN_MS * SCROLL_SMOOTH_DURATION_SCALE)
+  }
+  const t = Math.min(1, d / ACTIVE_STEP_SCROLL_REF_DELTA_PX)
+  const base =
+    ACTIVE_STEP_SCROLL_MIN_MS +
+    t * (ACTIVE_STEP_SCROLL_MAX_MS_BASE - ACTIVE_STEP_SCROLL_MIN_MS)
+  return Math.round(base * SCROLL_SMOOTH_DURATION_SCALE)
+}
 
 /**
  * How long the list keeps showing the previous active step (spinner, etc.) after
@@ -61,20 +99,7 @@ const connectorFill: Transition = {
   ease: fluidEase,
 }
 
-/** Apple-style loader: smooth linear spin + soft luminance breathing on the stroke */
-const currentStepSpinnerRotate: Transition = {
-  duration: 0.92,
-  repeat: Infinity,
-  ease: "linear",
-}
-
-const currentStepSpinnerGlow: Transition = {
-  duration: 1.38,
-  repeat: Infinity,
-  ease: [0.45, 0, 0.55, 1],
-}
-
-function usePrefersReducedMotion() {
+export function usePrefersReducedMotion() {
   return useSyncExternalStore(
     (onChange) => {
       const mq = window.matchMedia("(prefers-reduced-motion: reduce)")
@@ -117,8 +142,7 @@ export function StepList({ currentStatus, completed, currentStepRef }: Props) {
         const isScrollTarget = status === currentStatus
         const isCurrent = status === visualStatus
         const isDone =
-          !isCurrent &&
-          (i < visualIdx || doneSet.has(status))
+          !isCurrent && (i < visualIdx || doneSet.has(status))
         const isPending = !isCurrent && !isDone
         const isLast = i === PIPELINE_STEPS.length - 1
 
@@ -156,21 +180,16 @@ export function StepList({ currentStatus, completed, currentStepRef }: Props) {
               }}
               transition={expoOut}
             >
-              <motion.div
+              <div
                 className={cn(
-                  "text-[16px] tracking-tight",
-                  isCurrent && "text-foreground",
-                  isDone && "text-foreground/90",
-                  isPending && "text-muted-foreground"
+                  "text-[16px]",
+                  isCurrent && "text-foreground font-semibold tracking-tight",
+                  isDone && "text-foreground/90 font-medium",
+                  isPending && "text-muted-foreground font-medium"
                 )}
-                animate={{
-                  letterSpacing: isCurrent ? "-0.01em" : "0em",
-                  fontWeight: isCurrent ? 600 : 500,
-                }}
-                transition={expoOut}
               >
                 {STATUS_LABELS[status]}
-              </motion.div>
+              </div>
               <div className="mt-1.5 max-w-md text-[14px] leading-relaxed font-normal text-muted-foreground/70">
                 {STATUS_DESCRIPTIONS[status]}
               </div>
@@ -236,7 +255,7 @@ function StepMarker({
         ) : isCurrent ? (
           <motion.div
             key="current"
-            initial={{ opacity: 0, scale: 0.88 }}
+            initial={false}
             animate={{ opacity: 1, scale: 1 }}
             exit={{
               opacity: 0,
@@ -253,16 +272,14 @@ function StepMarker({
                 style={{ boxShadow: "0 0 0 2px rgb(255 255 255 / 0.35)" }}
               />
             ) : (
-              <motion.svg
+              <svg
                 width="20"
                 height="20"
                 viewBox="0 0 24 24"
                 fill="none"
-                className="text-white"
-                animate={{ rotate: 360 }}
-                transition={currentStepSpinnerRotate}
+                className="animate-spin text-white"
               >
-                <motion.circle
+                <circle
                   cx="12"
                   cy="12"
                   r="8.25"
@@ -270,10 +287,8 @@ function StepMarker({
                   strokeWidth="2.35"
                   strokeLinecap="round"
                   strokeDasharray="12.5 39"
-                  animate={{ opacity: [0.38, 1, 0.38] }}
-                  transition={currentStepSpinnerGlow}
                 />
-              </motion.svg>
+              </svg>
             )}
           </motion.div>
         ) : (

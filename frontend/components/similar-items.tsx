@@ -1,5 +1,15 @@
+"use client"
+
+import { motion } from "motion/react"
+
 import { formatPrice, type SimilarProduct } from "@/lib/scans"
 import { cn } from "@/lib/utils"
+
+const fluidEase: [number, number, number, number] = [0.16, 1, 0.3, 1]
+
+/** Begins after the section heading fade leads (see live-task-panel). */
+const ITEMS_ENTER_AFTER_HEADING_S = 0.616
+const ITEM_STAGGER_S = 0.121
 
 type Props = {
   items: SimilarProduct[]
@@ -8,21 +18,15 @@ type Props = {
 
 /** Compact grid of comparable listings discovered for the current scan. */
 export function SimilarItems({ items, className }: Props) {
-  if (items.length === 0) {
-    return (
-      <div className={cn("text-muted-foreground flex h-32 items-center justify-center text-sm font-medium italic", className)}>
-        Comparables will appear here once the robot starts searching.
-      </div>
-    )
-  }
+  if (items.length === 0) return null
   return (
     <div
       className={cn("-mx-4 min-w-0 sm:-mx-5", className)}
     >
       <div className="scrollbar-hide overflow-x-auto overscroll-x-contain px-4 pb-2 sm:px-5">
-        <div className="grid grid-flow-col grid-rows-2 gap-x-3 gap-y-3 [grid-auto-columns:6.25rem] sm:[grid-auto-columns:7rem]">
-          {items.map((item) => (
-            <SimilarItemCard key={item.id} item={item} />
+        <div className="grid grid-flow-col grid-rows-1 gap-x-3 [grid-auto-columns:6.25rem] sm:[grid-auto-columns:7rem]">
+          {items.map((item, index) => (
+            <SimilarItemCard key={item.id} item={item} index={index} />
           ))}
         </div>
       </div>
@@ -30,12 +34,25 @@ export function SimilarItems({ items, className }: Props) {
   )
 }
 
-function SimilarItemCard({ item }: { item: SimilarProduct }) {
+function SimilarItemCard({
+  item,
+  index,
+}: {
+  item: SimilarProduct
+  index: number
+}) {
   return (
-    <a
+    <motion.a
       href={item.url}
       target="_blank"
       rel="noreferrer"
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{
+        duration: 0.968,
+        ease: fluidEase,
+        delay: ITEMS_ENTER_AFTER_HEADING_S + index * ITEM_STAGGER_S,
+      }}
       className="group relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
     >
       <div className="relative aspect-[4/5] w-full shrink-0 overflow-hidden rounded-lg bg-muted">
@@ -69,6 +86,6 @@ function SimilarItemCard({ item }: { item: SimilarProduct }) {
           {item.condition ?? item.size ?? "—"}
         </span>
       </div>
-    </a>
+    </motion.a>
   )
 }
