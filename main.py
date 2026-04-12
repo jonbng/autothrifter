@@ -97,7 +97,7 @@ async def start_scan(db: SupabaseDep):
 # underlying V4L device. Each request gets the latest encoded JPEG off a
 # condition variable; slow consumers simply drop frames.
 
-_CAMERA_INDEX = int(os.environ.get("CAMERA_INDEX", "0"))
+_CAMERA_INDEX = int(os.environ.get("CAMERA_INDEX", "2"))
 _CAMERA_WIDTH = int(os.environ.get("CAMERA_WIDTH", "640"))
 _CAMERA_HEIGHT = int(os.environ.get("CAMERA_HEIGHT", "480"))
 _CAMERA_FPS = float(os.environ.get("CAMERA_FPS", "20"))
@@ -297,7 +297,10 @@ async def _mjpeg_generator():
                 + frame + b"\r\n"
             )
     finally:
-        frames.close()
+        try:
+            frames.close()
+        except ValueError:
+            pass
 
 
 @app.get("/camera/stream")
@@ -340,7 +343,7 @@ _ROBOT_POLL_HZ = float(os.environ.get("ROBOT_POLL_HZ", "50"))
 # True, the broadcaster publishes zeroed joint positions on the normal poll
 # cadence so the SSE stream still works end-to-end. Flip back to False (or
 # delete this constant and the guarded branch below) to re-enable hardware.
-_ROBOT_MOCK = True
+_ROBOT_MOCK = False
 _MOCK_JOINT_POSITIONS: dict[str, float] = {
     "joint_1": 0.0,
     "joint_2": 0.0,
@@ -618,7 +621,17 @@ async def _robot_sse_generator():
             ).encode()
             yield b"data: " + payload + b"\n\n"
     finally:
-        updates.close()
+        # When the SSE client disconnects, Starlette cancels us while we may
+        # be blocked inside ``asyncio.to_thread(next, updates, ...)``.
+        # Calling ``updates.close()`` at that point raises
+        # ``ValueError: generator already executing``.  Swallow the error —
+        # the generator will be collected, and the broadcaster's condition-
+        # variable wait will time out and notice ``_shutdown`` on the next
+        # cycle if the server is shutting down.
+        try:
+            updates.close()
+        except ValueError:
+            pass
 
 
 @app.get("/robot/joints/stream")
