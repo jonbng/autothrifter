@@ -23,6 +23,34 @@ from supabase import AsyncClient, acreate_client
 
 load_dotenv()
 
+# ---------------------------------------------------------------------------
+# Python 3.13 workaround: lerobot.policies.__init__ eagerly imports
+# GrootPolicy, whose groot_n1.py has a dataclass with a non-default field
+# after a default — illegal in 3.13's stricter enforcement. Stub out the
+# groot subpackage before any lerobot import so the rest of the library
+# loads fine. The stub is harmless on older Pythons (setdefault won't
+# override an already-imported real module).
+# ---------------------------------------------------------------------------
+import sys as _sys
+import types as _types
+
+for _mod_name in (
+    "lerobot.policies.groot",
+    "lerobot.policies.groot.configuration_groot",
+    "lerobot.policies.groot.modeling_groot",
+    "lerobot.policies.groot.groot_n1",
+):
+    _stub = _types.ModuleType(_mod_name)
+    if _mod_name == "lerobot.policies.groot":
+        _stub.__path__ = []  # make it a package
+    if _mod_name == "lerobot.policies.groot.configuration_groot":
+        _stub.GrootConfig = type("GrootConfig", (), {})  # type: ignore[attr-defined]
+    if _mod_name == "lerobot.policies.groot.modeling_groot":
+        _stub.GrootPolicy = type("GrootPolicy", (), {})  # type: ignore[attr-defined]
+    _sys.modules.setdefault(_mod_name, _stub)
+
+del _sys, _types, _stub, _mod_name
+
 logger = logging.getLogger(__name__)
 
 
@@ -1669,7 +1697,7 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
             if infer_status["status"] in ("loading", "running", "stopping"):
                 raise RuntimeError("Robot arm is busy")
 
-            # 1 ── Start robot inference ──────────────────────────────────
+            # 1 ── Start robot inference ──────────────────────────────────────
             infer_req = InferStartRequest(
                 model=request.model,
                 task=request.task,
@@ -1680,9 +1708,11 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
             )
             await asyncio.to_thread(_inference.start, infer_req)
 
-            # Wait for inference to transition from "loading" to "running"
-            # so the snapshot timer starts *after* the robot is moving.
-            for _ in range(300):  # up to ~60 s for model load
+            # Wait for inference to transition from "loading" to "running" so
+            # the snapshot timer starts *after* the robot is actually moving.
+            # First run may download the model (several GB), so allow up to
+            # 10 minutes.
+            for _ in range(6000):  # up to ~600 s (10 min)
                 infer_status = _inference.status()
                 if infer_status["status"] == "running":
                     break
@@ -1690,7 +1720,7 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
                     raise RuntimeError(
                         f"Inference failed to start: {infer_status.get('message', 'unknown')}"
                     )
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(0.1)
             else:
                 raise RuntimeError("Timed out waiting for inference to start")
 

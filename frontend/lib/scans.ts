@@ -95,11 +95,11 @@ export const STATUS_DESCRIPTIONS: Record<ScanStatus, string> = {
 
 /** Condition codes stored in `scans.condition` map to Vinted labels. */
 export const CONDITION_LABELS: Record<number, string> = {
-  1: "New with tags",
-  2: "New without tags",
-  3: "Very good",
-  4: "Good",
-  6: "Satisfactory",
+  1: "New without tags",
+  2: "Very good",
+  3: "Good",
+  4: "Satisfactory",
+  6: "New with tags",
 }
 
 export function statusIndex(status: ScanStatus): number {

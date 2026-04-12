@@ -13,7 +13,13 @@ dependencies = [
     "lerobot_robot_trlc_dk1",
     "scipy>=1.17.1",
     "anthropic>=0.94.0",
+    "transformers>=4.44.0",
 ]
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
 
 [tool.uv.sources]
 lerobot_robot_trlc_dk1 = { path = "trlc-dk1", editable = true }
+torch = { index = "nvidia" }
