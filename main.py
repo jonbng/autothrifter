@@ -323,7 +323,7 @@ async def camera_snapshot():
 # mirrors the camera broadcaster: one owner, many subscribers, drop-latest
 # semantics for slow consumers.
 
-_ROBOT_PORT = os.environ.get("ROBOT_PORT", "/dev/ttyACM0")
+_ROBOT_PORT = os.environ.get("ROBOT_PORT", "/dev/ttyACM1")
 _ROBOT_POLL_HZ = float(os.environ.get("ROBOT_POLL_HZ", "50"))
 
 # Temporarily disable the serial connection to the real robot. While this is
@@ -652,11 +652,18 @@ _INFER_DEFAULT_TASK = os.environ.get(
     "INFER_DEFAULT_TASK", "put the pink cap in the box"
 )
 _INFER_DEVICE = os.environ.get("INFER_DEVICE", "cuda")
-_INFER_HEAD_CAMERA = os.environ.get("INFER_HEAD_CAMERA", "/dev/video4")
-_INFER_WRIST_CAMERA = os.environ.get("INFER_WRIST_CAMERA", "/dev/video0")
+# The `lerobot-record` command the user trains with labels head=/dev/video2 and
+# wrist=/dev/video0, but the user flagged those labels as physically swapped.
+# We store the *corrected* mapping here: our `head` is the physical head cam
+# (/dev/video0, 25fps) and our `wrist` is the physical wrist cam (/dev/video2,
+# 30fps). Model features still get keyed by "head"/"wrist" so training and
+# inference line up.
+_INFER_HEAD_CAMERA = os.environ.get("INFER_HEAD_CAMERA", "/dev/video0")
+_INFER_WRIST_CAMERA = os.environ.get("INFER_WRIST_CAMERA", "/dev/video2")
 _INFER_CAMERA_WIDTH = int(os.environ.get("INFER_CAMERA_WIDTH", "640"))
 _INFER_CAMERA_HEIGHT = int(os.environ.get("INFER_CAMERA_HEIGHT", "480"))
-_INFER_CAMERA_FPS = int(os.environ.get("INFER_CAMERA_FPS", "30"))
+_INFER_HEAD_CAMERA_FPS = int(os.environ.get("INFER_HEAD_CAMERA_FPS", "25"))
+_INFER_WRIST_CAMERA_FPS = int(os.environ.get("INFER_WRIST_CAMERA_FPS", "30"))
 
 _INFER_JOINT_NAMES = [
     "joint_1",
@@ -684,9 +691,12 @@ class InferStartRequest(BaseModel):
         description="Force-absolute actions (skip relative→absolute conversion)",
     )
 
-    # Behavior knobs (match single_arm_inference.py defaults)
-    action_fps: float = Field(default=10.0, gt=0)
-    velocity_scaling: float = Field(default=0.3, gt=0)
+    # Behavior knobs. action_fps=25 and velocity_scaling=1.0 match the
+    # `lerobot-record --dataset.fps=25 --robot.joint_velocity_scaling=1`
+    # command the user captures training data with, so the model's action
+    # cadence at inference lines up with what it saw during training.
+    action_fps: float = Field(default=25.0, gt=0)
+    velocity_scaling: float = Field(default=1.0, gt=0)
     max_gripper_torque: float = Field(default=1.0, gt=0)
     num_inference_steps: int = Field(default=10, gt=0)
     rtc_execution_horizon: int = Field(default=25, gt=0)
@@ -1010,9 +1020,9 @@ class _InferenceManager:
             from lerobot.configs.types import RTCAttentionSchedule
             from lerobot.policies.rtc.action_queue import ActionQueue
             from lerobot.policies.rtc.configuration_rtc import RTCConfig
-            from lerobot_robot_trlc_dk1.bi_follower import (
-                BiDK1Follower,
-                BiDK1FollowerConfig,
+            from lerobot_robot_trlc_dk1.follower import (
+                DK1Follower,
+                DK1FollowerConfig,
             )
 
             try:
@@ -1036,10 +1046,14 @@ class _InferenceManager:
                 force_absolute=request.absolute,
             )
 
-            # Camera configs that lerobot's BiDK1Follower will open.
+            # Camera configs that lerobot's DK1Follower will open. FPS values
+            # are per-camera to match the `lerobot-record` command used during
+            # training (head=25fps, wrist=30fps). Note: our `head`/`wrist`
+            # labels here are the *corrected* physical mapping — see the
+            # `_INFER_HEAD_CAMERA` / `_INFER_WRIST_CAMERA` comment.
             camera_configs = {
                 "head": OpenCVCameraConfig(
-                    fps=_INFER_CAMERA_FPS,
+                    fps=_INFER_HEAD_CAMERA_FPS,
                     width=_INFER_CAMERA_WIDTH,
                     height=_INFER_CAMERA_HEIGHT,
                     index_or_path=_INFER_HEAD_CAMERA,
@@ -1047,7 +1061,7 @@ class _InferenceManager:
                     fourcc="MJPG",
                 ),
                 "wrist": OpenCVCameraConfig(
-                    fps=_INFER_CAMERA_FPS,
+                    fps=_INFER_WRIST_CAMERA_FPS,
                     width=_INFER_CAMERA_WIDTH,
                     height=_INFER_CAMERA_HEIGHT,
                     index_or_path=_INFER_WRIST_CAMERA,
@@ -1056,15 +1070,14 @@ class _InferenceManager:
                 ),
             }
 
-            robot_config = BiDK1FollowerConfig(
-                left_arm_port=self._arm_port,
-                right_arm_port=self._arm_port,
+            robot_config = DK1FollowerConfig(
+                port=self._arm_port,
                 disable_torque_on_disconnect=True,
                 joint_velocity_scaling=request.velocity_scaling,
                 max_gripper_torque=request.max_gripper_torque,
                 cameras=camera_configs,
             )
-            raw_robot = BiDK1Follower(robot_config)
+            raw_robot = DK1Follower(robot_config)
             raw_robot.connect()
             self._raw_robot = raw_robot
             logger.info("inference robot connected (full configure path)")
@@ -1341,11 +1354,15 @@ class _InferenceManager:
 
 
 class _InferenceSingleArmWrapper:
-    """Mirrors single_arm_inference.py's SingleArmRobotWrapper.
+    """Thread-safe shim around ``DK1Follower`` for the inference pipeline.
 
-    BiDK1Follower always exposes both arms; we read/write through the
-    ``right_`` prefix only (arbitrary choice), while the outside world sees
-    single-arm names like ``joint_1.pos`` and ``gripper.pos``.
+    ``DK1Follower.get_observation()`` already returns single-arm keys
+    (``joint_N.pos``, ``gripper.pos``, plus ``head``/``wrist`` camera arrays)
+    and ``send_action()`` takes the same flat dict, so there's no prefix
+    translation to do. The wrapper exists solely to serialize concurrent
+    access from the prefetcher thread and the actor thread — the underlying
+    Feetech bus isn't safe for parallel reads/writes — and to produce the
+    ``(obs_dict, joint_state_tensor)`` pair the action worker expects.
     """
 
     def __init__(self, robot) -> None:  # type: ignore[no-untyped-def]
@@ -1354,7 +1371,6 @@ class _InferenceSingleArmWrapper:
         self._torch = torch
         self.robot = robot
         self.lock = Lock()
-        self._arm_prefix = "right"
 
     def get_observation(self) -> tuple[dict[str, Any], Any]:
         """Return a normalized (obs_dict, joint_state_tensor) pair."""
@@ -1366,17 +1382,13 @@ class _InferenceSingleArmWrapper:
             if key in raw_obs:
                 obs[key] = raw_obs[key]
 
+        import numpy as np
+
         state_vals: list[float] = []
         for jname in _INFER_JOINT_NAMES:
-            raw_key = f"{self._arm_prefix}_{jname}.pos"
-            val = raw_obs.get(raw_key, 0.0)
-            try:
-                import numpy as np
-
-                if isinstance(val, np.ndarray):
-                    val = float(val)
-            except ImportError:
-                pass
+            val = raw_obs.get(f"{jname}.pos", 0.0)
+            if isinstance(val, np.ndarray):
+                val = float(val)
             fval = float(val)
             obs[f"{jname}.pos"] = fval
             state_vals.append(fval)
@@ -1385,13 +1397,9 @@ class _InferenceSingleArmWrapper:
         return obs, state
 
     def send_action(self, action_dict: dict[str, float]) -> dict[str, Any]:
-        """Send a single-arm action, mirrored onto both ``left_`` and ``right_``."""
+        """Send a single-arm action through the serialized bus lock."""
         with self.lock:
-            full: dict[str, float] = {}
-            for jname, val in action_dict.items():
-                full[f"left_{jname}"] = val
-                full[f"right_{jname}"] = val
-            return self.robot.send_action(full)
+            return self.robot.send_action(action_dict)
 
 
 class _InferenceObservationPrefetcher:

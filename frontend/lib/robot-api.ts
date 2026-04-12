@@ -106,7 +106,7 @@ export type RobotJointState = {
  * automatically falls back to the same mock motion so the viewer stays
  * alive either way.
  */
-const USE_MOCK_ROBOT_JOINTS = true
+const USE_MOCK_ROBOT_JOINTS = false
 
 /**
  * Subscribe to `/robot/joints/stream` as an SSE feed.
