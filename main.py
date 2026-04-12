@@ -56,7 +56,12 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Camera and robot are started lazily on first request.
+    # Pre-load the VLA model on startup so task/start is instant.
+    # Runs in a thread to avoid blocking the event loop.
+    try:
+        await asyncio.to_thread(_inference.warmup)
+    except Exception:  # noqa: BLE001
+        logger.exception("model warmup failed – inference will load on first use")
     try:
         yield
     finally:
@@ -704,10 +709,10 @@ async def robot_joints_stream():
 
 
 # ---------------------------------------------------------------------------
-# VLA inference (Pi0.5 / Qualia)
+# VLA inference (Pi0 / Pi0.5 — Qualia)
 # ---------------------------------------------------------------------------
 #
-# Self-contained Pi0.5 inference loop. Three threads per run:
+# Self-contained Pi0/Pi0.5 inference loop. Three threads per run:
 #
 #   1. _InferenceObservationPrefetcher — tight-loops `robot.get_observation()`
 #      and also re-broadcasts the latest joint state + head frame into
@@ -720,9 +725,32 @@ async def robot_joints_stream():
 #      anchoring + Butterworth smoothing, sends to the motors (or skips the
 #      send in dry-run mode).
 
-_INFER_DEFAULT_MODEL = os.environ.get(
-    "INFER_DEFAULT_MODEL", "Johbsn/pi0-total-wrist-only2-e30f9f39"
-)
+# INFER_MODEL_VARIANT selects between the two available models:
+#   "wrist"  → Johbsn/pi0-total-wrist-only2-e30f9f39  (wrist camera only)
+#   "both"   → qualia-robotics/pi0-total-both-cams2-f73ff280  (head + wrist)
+_INFER_MODEL_VARIANT = os.environ.get("INFER_MODEL_VARIANT", "both")
+
+_INFER_MODEL_REGISTRY: dict[str, dict] = {
+    "wrist": {
+        "model": "Johbsn/pi0-total-wrist-only2-e30f9f39",
+        "wrist_only": True,
+    },
+    "both": {
+        "model": "qualia-robotics/pi0-total-both-cams2-f73ff280",
+        "wrist_only": False,
+    },
+}
+
+if _INFER_MODEL_VARIANT not in _INFER_MODEL_REGISTRY:
+    raise ValueError(
+        f"INFER_MODEL_VARIANT={_INFER_MODEL_VARIANT!r} not recognised; "
+        f"choose from {list(_INFER_MODEL_REGISTRY)}"
+    )
+
+_INFER_ACTIVE = _INFER_MODEL_REGISTRY[_INFER_MODEL_VARIANT]
+_INFER_DEFAULT_MODEL = os.environ.get("INFER_DEFAULT_MODEL", _INFER_ACTIVE["model"])
+_INFER_DEFAULT_WRIST_ONLY = _INFER_ACTIVE["wrist_only"]
+
 _INFER_DEFAULT_TASK = os.environ.get(
     "INFER_DEFAULT_TASK", "move_object_via_center"
 )
@@ -766,7 +794,7 @@ class InferStartRequest(BaseModel):
         description="Force-absolute actions (skip relative→absolute conversion)",
     )
     wrist_only: bool = Field(
-        default=True,
+        default=_INFER_DEFAULT_WRIST_ONLY,
         description="Only use the wrist camera (skip head camera). Must match the model's training config.",
     )
 
@@ -778,10 +806,10 @@ class InferStartRequest(BaseModel):
     velocity_scaling: float = Field(default=1.0, gt=0)
     max_gripper_torque: float = Field(default=1.0, gt=0)
     num_inference_steps: int = Field(default=10, gt=0)
-    rtc_execution_horizon: int = Field(default=25, gt=0)
-    rtc_guidance_weight: float = Field(default=15.0, ge=0)
+    rtc_execution_horizon: int = Field(default=10, gt=0)
+    rtc_guidance_weight: float = Field(default=10.0, ge=0)
     rtc_prefix_schedule: str = Field(default="EXP")
-    inference_delay: int = Field(default=15, ge=0)
+    inference_delay: int = Field(default=3, ge=0)
     action_queue_threshold: int = Field(default=50, ge=0)
     filter_cutoff: float = Field(default=5.0, ge=0)
     anchor_steps: int = Field(default=10, ge=0)
@@ -933,9 +961,8 @@ def _load_policy(
         load_path, config=config, local_files_only=True, strict=False
     )
     policy.config.num_inference_steps = num_inference_steps
-    # Only override RTC config when the caller provides one. Models
-    # trained without RTC (rtc_config=null in their config.json) should
-    # keep it null so the ActionQueue falls back to append mode.
+    # Always apply the caller's RTC config so both pi0 and pi0.5 models
+    # run with RTC enabled.
     if rtc_config is not None:
         policy.config.rtc_config = rtc_config
     policy.init_rtc_processor()
@@ -954,7 +981,7 @@ def _load_policy(
 
 
 class _InferenceManager:
-    """Owns an active Pi0.5 run: hardware, threads, stats, lifecycle."""
+    """Owns an active Pi0/Pi0.5 run: hardware, threads, stats, lifecycle."""
 
     def __init__(self, arm_port: str) -> None:
         self._arm_port = arm_port
@@ -973,6 +1000,44 @@ class _InferenceManager:
         self._started_at: float | None = None
         self._final_stats: dict[str, Any] | None = None
         self._active = False
+
+        # Cached policy from warmup() — avoids re-loading on every task.
+        self._cached_policy: Any | None = None
+        self._cached_policy_cfg: Any | None = None
+        self._cached_model_dir: str | None = None
+        self._cached_is_relative: bool = False
+        self._cached_model_name: str | None = None
+
+    def warmup(self, model: str = _INFER_DEFAULT_MODEL, device: str = _INFER_DEVICE) -> None:
+        """Pre-load the policy model so subsequent start() calls are instant.
+
+        Safe to call from the FastAPI lifespan (runs in a thread). Downloads
+        the model weights and moves them to the GPU once. The cached policy
+        is reused in _run() when the requested model matches.
+        """
+        from lerobot.configs.types import RTCAttentionSchedule
+        from lerobot.policies.rtc.configuration_rtc import RTCConfig
+
+        logger.info("warmup: pre-loading model %s on %s", model, device)
+        t0 = time.time()
+
+        default_rtc = RTCConfig(
+            enabled=True,
+            execution_horizon=10,
+            max_guidance_weight=10.0,
+            prefix_attention_schedule=RTCAttentionSchedule.EXP,
+        )
+
+        policy, cfg, model_dir, is_relative = _load_policy(
+            model, device, default_rtc, num_inference_steps=10,
+            force_absolute=True,
+        )
+        self._cached_policy = policy
+        self._cached_policy_cfg = cfg
+        self._cached_model_dir = model_dir
+        self._cached_is_relative = is_relative
+        self._cached_model_name = model
+        logger.info("warmup: model ready in %.1fs", time.time() - t0)
 
     # ---- public API -------------------------------------------------------
 
@@ -1131,23 +1196,38 @@ class _InferenceManager:
                 ) from exc
 
             requested_rtc = RTCConfig(
+                enabled=True,
                 execution_horizon=request.rtc_execution_horizon,
                 max_guidance_weight=request.rtc_guidance_weight,
                 prefix_attention_schedule=schedule,
             )
 
-            policy, policy_cfg, model_dir, is_relative = _load_policy(
-                request.model,
-                request.device,
-                requested_rtc,
-                request.num_inference_steps,
-                force_absolute=request.absolute,
-            )
+            # Reuse the cached policy from warmup() when the model matches.
+            if (
+                self._cached_policy is not None
+                and self._cached_model_name == request.model
+            ):
+                logger.info("using cached policy for %s (skipping load)", request.model)
+                policy = self._cached_policy
+                policy_cfg = self._cached_policy_cfg
+                model_dir = self._cached_model_dir
+                is_relative = self._cached_is_relative
+                # Apply request-specific overrides on the cached policy.
+                policy.config.num_inference_steps = request.num_inference_steps
+                if requested_rtc is not None:
+                    policy.config.rtc_config = requested_rtc
+                policy.init_rtc_processor()
+            else:
+                policy, policy_cfg, model_dir, is_relative = _load_policy(
+                    request.model,
+                    request.device,
+                    requested_rtc,
+                    request.num_inference_steps,
+                    force_absolute=request.absolute,
+                )
 
-            # Use whatever the loaded model actually has. If the
-            # checkpoint was trained without RTC the config stays null
-            # and we fall back to a disabled RTCConfig for the queue.
-            active_rtc = policy.config.rtc_config or RTCConfig()
+            # RTC is always enabled — use the config we just set on the policy.
+            active_rtc = policy.config.rtc_config or requested_rtc
 
             # Camera configs that lerobot's DK1Follower will open.
             # When wrist_only is set, skip the head camera entirely so we
@@ -1604,7 +1684,10 @@ _inference_api_lock = asyncio.Lock()
 
 @app.post("/robot/infer/start")
 async def robot_infer_start(request: InferStartRequest):
-    """Kick off a Pi0.5 inference run.
+    """Kick off a Pi0/Pi0.5 inference run.
+
+    The policy type (pi0 vs pi0.5) is auto-detected from the model's
+    config.json. Both run with RTC enabled.
 
     Returns immediately with `status="loading"` (or `"running"` if the
     worker has already transitioned). Poll `GET /robot/infer/status` for
@@ -1625,6 +1708,16 @@ async def robot_infer_stop():
 async def robot_infer_status():
     """Report on the current/last inference run."""
     return _inference.status()
+
+
+@app.get("/robot/infer/models")
+async def robot_infer_models():
+    """List available model variants and which is active."""
+    return {
+        "active_variant": _INFER_MODEL_VARIANT,
+        "active_model": _INFER_DEFAULT_MODEL,
+        "variants": _INFER_MODEL_REGISTRY,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1652,7 +1745,7 @@ class TaskStartRequest(BaseModel):
     model: str = Field(default=_INFER_DEFAULT_MODEL, description="VLA model for the robot arm")
     dry_run: bool = Field(default=False)
     device: str = Field(default=_INFER_DEVICE)
-    wrist_only: bool = Field(default=True)
+    wrist_only: bool = Field(default=_INFER_DEFAULT_WRIST_ONLY)
 
     # Snapshot timing
     snapshot_at: float | None = Field(
