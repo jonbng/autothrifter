@@ -1019,12 +1019,7 @@ class _InferenceManager:
         logger.info("warmup: pre-loading model %s on %s", model, device)
         t0 = time.time()
 
-        default_rtc = RTCConfig(
-            enabled=True,
-            execution_horizon=10,
-            max_guidance_weight=10.0,
-            prefix_attention_schedule=RTCAttentionSchedule.EXP,
-        )
+        default_rtc = None
 
         policy, cfg, model_dir, is_relative = _load_policy(
             model, device, default_rtc, num_inference_steps=10,
@@ -1193,12 +1188,7 @@ class _InferenceManager:
                     f"unknown rtc_prefix_schedule {request.rtc_prefix_schedule!r}"
                 ) from exc
 
-            requested_rtc = RTCConfig(
-                enabled=True,
-                execution_horizon=request.rtc_execution_horizon,
-                max_guidance_weight=request.rtc_guidance_weight,
-                prefix_attention_schedule=schedule,
-            )
+            requested_rtc = None
 
             # Reuse the cached policy from warmup() when the model matches.
             if (
@@ -1224,8 +1214,7 @@ class _InferenceManager:
                     force_absolute=request.absolute,
                 )
 
-            # RTC is always enabled — use the config we just set on the policy.
-            active_rtc = policy.config.rtc_config or requested_rtc
+            active_rtc = policy.config.rtc_config or RTCConfig()
 
             # Camera configs that lerobot's DK1Follower will open.
             # When wrist_only is set, skip the head camera entirely so we
