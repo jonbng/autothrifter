@@ -755,15 +755,15 @@ _INFER_DEFAULT_TASK = os.environ.get(
     "INFER_DEFAULT_TASK", "move_object_via_center"
 )
 _INFER_DEVICE = os.environ.get("INFER_DEVICE", "cuda")
-# Physical device mapping (verified empirically):
+# Physical device mapping:
 #   /dev/video0 = wrist cam (30fps)
-#   /dev/video2 = head cam (25fps)
+#   /dev/video2 = head cam (30fps)
 # Model feature keys stay "head"/"wrist" so training and inference line up.
 _INFER_HEAD_CAMERA = os.environ.get("INFER_HEAD_CAMERA", "/dev/video2")
 _INFER_WRIST_CAMERA = os.environ.get("INFER_WRIST_CAMERA", "/dev/video0")
 _INFER_CAMERA_WIDTH = int(os.environ.get("INFER_CAMERA_WIDTH", "640"))
 _INFER_CAMERA_HEIGHT = int(os.environ.get("INFER_CAMERA_HEIGHT", "480"))
-_INFER_HEAD_CAMERA_FPS = int(os.environ.get("INFER_HEAD_CAMERA_FPS", "25"))
+_INFER_HEAD_CAMERA_FPS = int(os.environ.get("INFER_HEAD_CAMERA_FPS", "30"))
 _INFER_WRIST_CAMERA_FPS = int(os.environ.get("INFER_WRIST_CAMERA_FPS", "30"))
 
 _INFER_JOINT_NAMES = [
