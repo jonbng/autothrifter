@@ -152,12 +152,16 @@ class _CameraBroadcaster:
     def stop(self) -> None:
         self._shutdown.set()
         self._stop.set()
+        # Wake all generators blocked on the condition *before* joining the
+        # capture thread — otherwise ``to_thread(next, gen)`` workers in the
+        # asyncio thread pool sit in ``condition.wait()`` for up to 1 s and
+        # uvicorn hangs waiting for them on Ctrl-C.
+        with self._condition:
+            self._condition.notify_all()
         thread = self._thread
         if thread:
             thread.join(timeout=2.0)
         self._thread = None
-        with self._condition:
-            self._condition.notify_all()
 
     def set_owned_mode(self, owned: bool) -> None:
         """Switch between internal capture and externally-published modes.
@@ -396,6 +400,8 @@ class _RobotBroadcaster:
     def stop(self) -> None:
         self._shutdown.set()
         self._stop.set()
+        with self._condition:
+            self._condition.notify_all()
         thread = self._thread
         if thread:
             thread.join(timeout=2.0)
@@ -408,8 +414,6 @@ class _RobotBroadcaster:
                     follower.disconnect()
             except Exception:  # noqa: BLE001 — best effort teardown
                 logger.exception("error disconnecting robot follower")
-        with self._condition:
-            self._condition.notify_all()
 
     def set_owned_mode(self, owned: bool) -> None:
         """Switch between owned poll mode and externally-published mode.
