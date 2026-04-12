@@ -1706,20 +1706,24 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
                 device=request.device,
                 wrist_only=request.wrist_only,
             )
+            logger.info("task %s: starting inference (model=%s)", scan_id[:8], request.model)
             await asyncio.to_thread(_inference.start, infer_req)
 
             # Wait for inference to transition from "loading" to "running" so
             # the snapshot timer starts *after* the robot is actually moving.
             # First run may download the model (several GB), so allow up to
             # 10 minutes.
-            for _ in range(6000):  # up to ~600 s (10 min)
+            for i in range(6000):  # up to ~600 s (10 min)
                 infer_status = _inference.status()
                 if infer_status["status"] == "running":
+                    logger.info("task %s: inference running", scan_id[:8])
                     break
                 if infer_status["status"] in ("error", "idle"):
                     raise RuntimeError(
                         f"Inference failed to start: {infer_status.get('message', 'unknown')}"
                     )
+                if i % 100 == 0 and i > 0:
+                    logger.info("task %s: waiting for inference to start (%ss, status=%s)", scan_id[:8], i // 10, infer_status["status"])
                 await asyncio.sleep(0.1)
             else:
                 raise RuntimeError("Timed out waiting for inference to start")
@@ -1730,6 +1734,7 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
                 if request.snapshot_at is not None
                 else request.duration / 2
             )
+            logger.info("task %s: waiting %.1fs for snapshot", scan_id[:8], snapshot_delay)
             await asyncio.sleep(snapshot_delay)
 
             # Bail early if inference died while we were sleeping.
@@ -1740,12 +1745,15 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
                 )
 
         # 3 ── Capture camera snapshot ────────────────────────────────────
+        logger.info("task %s: capturing snapshot", scan_id[:8])
         if request.use_local_camera:
             frame_bytes = await asyncio.to_thread(_read_local_image)
         else:
             frame_bytes = await asyncio.to_thread(_camera.snapshot)
+        logger.info("task %s: snapshot captured (%d bytes)", scan_id[:8], len(frame_bytes))
 
         # 4 ── Upload photo to Supabase for immediate frontend visibility ─
+        logger.info("task %s: uploading photo to supabase", scan_id[:8])
         photo_object = f"scans/{scan_id}/snapshot.jpg"
         await db.storage.from_(_PHOTO_BUCKET).upload(
             path=photo_object,
@@ -1760,8 +1768,10 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
             .eq("id", scan_id)
             .execute()
         )
+        logger.info("task %s: photo uploaded, status -> image_uploaded", scan_id[:8])
 
         # 5 ── Forward to the listing service for AI pipeline ─────────────
+        logger.info("task %s: calling listing service at %s", scan_id[:8], _LISTING_SERVICE_URL)
         async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
             resp = await client.post(
                 f"{_LISTING_SERVICE_URL}/scan",
@@ -1774,6 +1784,7 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
                 files={"image": ("snapshot.jpg", frame_bytes, "image/jpeg")},
             )
             resp.raise_for_status()
+        logger.info("task %s: listing service accepted", scan_id[:8])
 
     except Exception as exc:
         logger.exception("task %s failed", scan_id[:8])
