@@ -1671,7 +1671,7 @@ class TaskStartRequest(BaseModel):
         description="Actually post to Vinted when the listing is ready",
     )
     skip_ai: bool = Field(
-        default=False,
+        default=True,
         description="Skip robot arm VLA inference – capture the image immediately and proceed to the LLM listing pipeline.",
     )
     use_local_camera: bool = Field(
