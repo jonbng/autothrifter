@@ -676,7 +676,7 @@ _INFER_DEFAULT_MODEL = os.environ.get(
     "INFER_DEFAULT_MODEL", "Johbsn/pi0-total-wrist-only2-e30f9f39"
 )
 _INFER_DEFAULT_TASK = os.environ.get(
-    "INFER_DEFAULT_TASK", "put the pink cap in the box"
+    "INFER_DEFAULT_TASK", "move_object_via_center"
 )
 _INFER_DEVICE = os.environ.get("INFER_DEVICE", "cuda")
 # The `lerobot-record` command the user trains with labels head=/dev/video2 and
@@ -716,6 +716,10 @@ class InferStartRequest(BaseModel):
     absolute: bool = Field(
         default=True,
         description="Force-absolute actions (skip relative→absolute conversion)",
+    )
+    wrist_only: bool = Field(
+        default=True,
+        description="Only use the wrist camera (skip head camera). Must match the model's training config.",
     )
 
     # Behavior knobs. action_fps=25 and velocity_scaling=1.0 match the
@@ -807,35 +811,43 @@ class _ButterworthSmoother:
         return torch.from_numpy(out).float()
 
 
-def _load_pi05_policy(
+def _load_policy(
     model_path: str,
     device: str,
     rtc_config,  # type: ignore[no-untyped-def]
     num_inference_steps: int,
     force_absolute: bool,
 ):
-    """Load a Pi0.5 policy, patching away relative-action config fields.
+    """Load a Pi0 or Pi0.5 policy, auto-detecting the type from config.
 
-    Copied-in variant of load_model_patched from the reference script. We
-    symlink the checkpoint files into a temp dir so we can write a patched
-    config.json without mutating the HF cache.
+    Downloads the checkpoint from HuggingFace Hub (or uses a local dir),
+    reads the ``"type"`` field in ``config.json`` to pick the right policy
+    class, patches away relative-action config fields that our lerobot
+    version doesn't know about, and returns the policy ready for inference.
     """
     import json as _json
     import shutil
     import tempfile
 
+    import lerobot.policies.pi0  # noqa: F401 — register pi0
     import lerobot.policies.pi05  # noqa: F401 — register pi05
     from huggingface_hub import snapshot_download
     from lerobot.configs.policies import PreTrainedConfig
+    from lerobot.policies.pi0.modeling_pi0 import PI0Policy
     from lerobot.policies.pi05.modeling_pi05 import PI05Policy
 
-    logger.info("Loading Pi0.5 policy %s on %s", model_path, device)
+    logger.info("Loading policy %s on %s", model_path, device)
     t0 = time.time()
 
     model_dir = model_path if os.path.isdir(model_path) else snapshot_download(model_path)
     config_path = os.path.join(model_dir, "config.json")
     with open(config_path) as f:
         cfg_dict = _json.load(f)
+
+    # Auto-detect pi0 vs pi05 from the config's "type" field.
+    policy_type = cfg_dict.get("type", "pi05")
+    PolicyClass = PI0Policy if policy_type == "pi0" else PI05Policy
+    logger.info("Detected policy type: %s", policy_type)
 
     has_relative_fields = "use_relative_actions" in cfg_dict
     is_relative = cfg_dict.get("use_relative_actions", False) and not force_absolute
@@ -845,7 +857,7 @@ def _load_pi05_policy(
         cfg_dict.pop("relative_exclude_joints", None)
         cfg_dict.pop("action_feature_names", None)
 
-        tmpdir = tempfile.mkdtemp(prefix="pi05_patched_")
+        tmpdir = tempfile.mkdtemp(prefix="pi0_patched_")
         for fn in os.listdir(model_dir):
             src = os.path.join(model_dir, fn)
             dst = os.path.join(tmpdir, fn)
@@ -869,18 +881,23 @@ def _load_pi05_policy(
     config = PreTrainedConfig.from_pretrained(load_path, local_files_only=True)
     config.device = device
 
-    policy = PI05Policy.from_pretrained(
+    policy = PolicyClass.from_pretrained(
         load_path, config=config, local_files_only=True, strict=False
     )
     policy.config.num_inference_steps = num_inference_steps
-    policy.config.rtc_config = rtc_config
+    # Only override RTC config when the caller provides one. Models
+    # trained without RTC (rtc_config=null in their config.json) should
+    # keep it null so the ActionQueue falls back to append mode.
+    if rtc_config is not None:
+        policy.config.rtc_config = rtc_config
     policy.init_rtc_processor()
     policy = policy.to(device)
     policy.eval()
 
     load_time = time.time() - t0
     logger.info(
-        "Pi0.5 loaded in %.1fs (%s, relative=%s)",
+        "%s loaded in %.1fs (%s, relative=%s)",
+        policy_type,
         load_time,
         next(policy.parameters()).dtype,
         is_relative,
@@ -1052,6 +1069,12 @@ class _InferenceManager:
                 DK1FollowerConfig,
             )
 
+            # Build the RTC config from the request. After loading the
+            # model we check whether the checkpoint actually uses RTC; if
+            # it doesn't (rtc_config=null in its config.json), we pass
+            # None to _load_policy so the model keeps its native setting,
+            # and create a plain RTCConfig(enabled=False) for the
+            # ActionQueue (which then falls back to simple append mode).
             try:
                 schedule = RTCAttentionSchedule[request.rtc_prefix_schedule]
             except KeyError as exc:
@@ -1059,34 +1082,29 @@ class _InferenceManager:
                     f"unknown rtc_prefix_schedule {request.rtc_prefix_schedule!r}"
                 ) from exc
 
-            rtc_config = RTCConfig(
+            requested_rtc = RTCConfig(
                 execution_horizon=request.rtc_execution_horizon,
                 max_guidance_weight=request.rtc_guidance_weight,
                 prefix_attention_schedule=schedule,
             )
 
-            policy, policy_cfg, model_dir, is_relative = _load_pi05_policy(
+            policy, policy_cfg, model_dir, is_relative = _load_policy(
                 request.model,
                 request.device,
-                rtc_config,
+                requested_rtc,
                 request.num_inference_steps,
                 force_absolute=request.absolute,
             )
 
-            # Camera configs that lerobot's DK1Follower will open. FPS values
-            # are per-camera to match the `lerobot-record` command used during
-            # training (head=25fps, wrist=30fps). Note: our `head`/`wrist`
-            # labels here are the *corrected* physical mapping — see the
-            # `_INFER_HEAD_CAMERA` / `_INFER_WRIST_CAMERA` comment.
-            camera_configs = {
-                "head": OpenCVCameraConfig(
-                    fps=_INFER_HEAD_CAMERA_FPS,
-                    width=_INFER_CAMERA_WIDTH,
-                    height=_INFER_CAMERA_HEIGHT,
-                    index_or_path=_INFER_HEAD_CAMERA,
-                    rotation=0,
-                    fourcc="MJPG",
-                ),
+            # Use whatever the loaded model actually has. If the
+            # checkpoint was trained without RTC the config stays null
+            # and we fall back to a disabled RTCConfig for the queue.
+            active_rtc = policy.config.rtc_config or RTCConfig()
+
+            # Camera configs that lerobot's DK1Follower will open.
+            # When wrist_only is set, skip the head camera entirely so we
+            # don't open a device the model was never trained with.
+            camera_configs: dict[str, OpenCVCameraConfig] = {
                 "wrist": OpenCVCameraConfig(
                     fps=_INFER_WRIST_CAMERA_FPS,
                     width=_INFER_CAMERA_WIDTH,
@@ -1096,6 +1114,15 @@ class _InferenceManager:
                     fourcc="MJPG",
                 ),
             }
+            if not request.wrist_only:
+                camera_configs["head"] = OpenCVCameraConfig(
+                    fps=_INFER_HEAD_CAMERA_FPS,
+                    width=_INFER_CAMERA_WIDTH,
+                    height=_INFER_CAMERA_HEIGHT,
+                    index_or_path=_INFER_HEAD_CAMERA,
+                    rotation=0,
+                    fourcc="MJPG",
+                )
 
             robot_config = DK1FollowerConfig(
                 port=self._arm_port,
@@ -1120,7 +1147,7 @@ class _InferenceManager:
             )
             prefetcher.start()
 
-            action_queue = ActionQueue(rtc_config)
+            action_queue = ActionQueue(active_rtc)
 
             action_t = Thread(
                 target=self._action_worker,
@@ -1259,7 +1286,8 @@ class _InferenceManager:
                     .to(policy_device)
                 )
 
-                for cam in ("head", "wrist"):
+                active_cams = ("wrist",) if request.wrist_only else ("head", "wrist")
+                for cam in active_cams:
                     if cam not in obs:
                         continue
                     img = obs[cam]
@@ -1487,15 +1515,18 @@ class _InferenceObservationPrefetcher:
                 except Exception:  # noqa: BLE001
                     logger.exception("failed to republish joints")
 
-            head_frame = obs.get("head")
-            if head_frame is not None:
+            # Republish a camera frame into the MJPEG broadcaster so the
+            # web UI stays live. Prefer the head cam; fall back to wrist
+            # when running in wrist-only mode.
+            cam_frame = obs.get("head") or obs.get("wrist")
+            if cam_frame is not None:
                 try:
                     # lerobot's opencv camera returns BGR ndarrays.
-                    ok, buffer = cv2.imencode(".jpg", head_frame, self._encode_params)
+                    ok, buffer = cv2.imencode(".jpg", cam_frame, self._encode_params)
                     if ok:
                         _camera.publish(buffer.tobytes())
                 except Exception:  # noqa: BLE001
-                    logger.exception("failed to republish head frame")
+                    logger.exception("failed to republish camera frame")
 
             with self._cond:
                 self._obs = obs
@@ -1573,6 +1604,7 @@ class TaskStartRequest(BaseModel):
     model: str = Field(default=_INFER_DEFAULT_MODEL, description="VLA model for the robot arm")
     dry_run: bool = Field(default=False)
     device: str = Field(default=_INFER_DEVICE)
+    wrist_only: bool = Field(default=True)
 
     # Snapshot timing
     snapshot_at: float | None = Field(
@@ -1615,6 +1647,7 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
             duration=request.duration,
             dry_run=request.dry_run,
             device=request.device,
+            wrist_only=request.wrist_only,
         )
         await asyncio.to_thread(_inference.start, infer_req)
 
