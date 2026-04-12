@@ -1772,19 +1772,22 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
 
         # 5 ── Forward to the listing service for AI pipeline ─────────────
         logger.info("task %s: calling listing service at %s", scan_id[:8], _LISTING_SERVICE_URL)
-        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
-            resp = await client.post(
-                f"{_LISTING_SERVICE_URL}/scan",
-                data={
-                    "scan_id": scan_id,
-                    "model": request.listing_model,
-                    "headless": request.headless,
-                    "submit": request.submit,
-                },
-                files={"image": ("snapshot.jpg", frame_bytes, "image/jpeg")},
-            )
-            resp.raise_for_status()
-        logger.info("task %s: listing service accepted", scan_id[:8])
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
+                resp = await client.post(
+                    f"{_LISTING_SERVICE_URL}/scan",
+                    data={
+                        "scan_id": scan_id,
+                        "model": request.listing_model,
+                        "headless": request.headless,
+                        "submit": request.submit,
+                    },
+                    files={"image": ("snapshot.jpg", frame_bytes, "image/jpeg")},
+                )
+                resp.raise_for_status()
+            logger.info("task %s: listing service accepted", scan_id[:8])
+        except Exception as exc:
+            logger.warning("task %s: listing service unavailable, skipping: %s", scan_id[:8], exc)
 
     except Exception as exc:
         logger.exception("task %s failed", scan_id[:8])
