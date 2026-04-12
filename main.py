@@ -809,7 +809,7 @@ class InferStartRequest(BaseModel):
     rtc_execution_horizon: int = Field(default=10, gt=0)
     rtc_guidance_weight: float = Field(default=10.0, ge=0)
     rtc_prefix_schedule: str = Field(default="EXP")
-    inference_delay: int = Field(default=3, ge=0)
+    inference_delay: int = Field(default=15, ge=0)
     action_queue_threshold: int = Field(default=50, ge=0)
     filter_cutoff: float = Field(default=5.0, ge=0)
     anchor_steps: int = Field(default=10, ge=0)
