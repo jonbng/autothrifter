@@ -3,6 +3,7 @@ import { Geist_Mono, Inter } from "next/font/google"
 import "./globals.css"
 import { ThemeProvider } from "@/components/theme-provider"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { ScanSettingsProvider } from "@/lib/scan-settings"
 import { cn } from "@/lib/utils"
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-sans" })
@@ -31,9 +32,11 @@ export default function RootLayout({
       <body>
         <ThemeProvider>
           <TooltipProvider>
-            <div className="flex h-svh flex-col">
-              <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-            </div>
+            <ScanSettingsProvider>
+              <div className="flex h-svh flex-col">
+                <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+              </div>
+            </ScanSettingsProvider>
           </TooltipProvider>
         </ThemeProvider>
       </body>

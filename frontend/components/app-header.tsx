@@ -8,6 +8,7 @@ import { usePathname, useRouter } from "next/navigation"
 
 import { Switch } from "@/components/ui/switch"
 import { getRobotApiUrl } from "@/lib/robot-api"
+import { useScanSettings } from "@/lib/scan-settings"
 import { cn } from "@/lib/utils"
 
 const LINKS = [
@@ -19,8 +20,7 @@ export function AppHeader({ trailing }: { trailing?: React.ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
   const [starting, setStarting] = useState(false)
-  const [skipArm, setSkipArm] = useState(false)
-  const [useLocalCam, setUseLocalCam] = useState(false)
+  const { skipArm, setSkipArm, useLocalCam, setUseLocalCam } = useScanSettings()
 
   const handleStartScan = async () => {
     if (starting) return
