@@ -190,9 +190,13 @@ function SuccessOverlay({
     setStarting(true)
     try {
       const base = getRobotApiUrl()?.replace(/\/$/, "") ?? ""
-      const res = await fetch(`${base}/new-scan`, { method: "POST" })
+      const res = await fetch(`${base}/task/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      })
       const data = await res.json()
-      router.push(`/live/${data.id}`)
+      router.push(`/live/${data.scan_id}`)
     } catch {
       setStarting(false)
     }

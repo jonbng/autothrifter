@@ -22,6 +22,34 @@ from supabase import AsyncClient, acreate_client
 
 load_dotenv()
 
+# ---------------------------------------------------------------------------
+# Python 3.13 workaround: lerobot.policies.__init__ eagerly imports
+# GrootPolicy, whose groot_n1.py has a dataclass with a non-default field
+# after a default — illegal in 3.13's stricter enforcement. Stub out the
+# groot subpackage before any lerobot import so the rest of the library
+# loads fine. The stub is harmless on older Pythons (setdefault won't
+# override an already-imported real module).
+# ---------------------------------------------------------------------------
+import sys as _sys
+import types as _types
+
+for _mod_name in (
+    "lerobot.policies.groot",
+    "lerobot.policies.groot.configuration_groot",
+    "lerobot.policies.groot.modeling_groot",
+    "lerobot.policies.groot.groot_n1",
+):
+    _stub = _types.ModuleType(_mod_name)
+    if _mod_name == "lerobot.policies.groot":
+        _stub.__path__ = []  # make it a package
+    if _mod_name == "lerobot.policies.groot.configuration_groot":
+        _stub.GrootConfig = type("GrootConfig", (), {})  # type: ignore[attr-defined]
+    if _mod_name == "lerobot.policies.groot.modeling_groot":
+        _stub.GrootPolicy = type("GrootPolicy", (), {})  # type: ignore[attr-defined]
+    _sys.modules.setdefault(_mod_name, _stub)
+
+del _sys, _types, _stub, _mod_name
+
 logger = logging.getLogger(__name__)
 
 
