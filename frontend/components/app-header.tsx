@@ -16,6 +16,34 @@ const LINKS = [
 
 export function AppHeader({ trailing }: { trailing?: React.ReactNode }) {
   const pathname = usePathname()
+  const router = useRouter()
+  const [starting, setStarting] = useState(false)
+
+  const handleStartScan = async () => {
+    if (starting) return
+    const base = getRobotApiUrl()?.replace(/\/$/, "")
+    if (!base) return
+    setStarting(true)
+    try {
+      const res = await fetch(`${base}/task/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      })
+      if (!res.ok) {
+        setStarting(false)
+        return
+      }
+      const data = await res.json()
+      if (!data?.scan_id) {
+        setStarting(false)
+        return
+      }
+      router.push(`/live/${data.scan_id}`)
+    } catch {
+      setStarting(false)
+    }
+  }
 
   return (
     <header className="bg-background/95 supports-[backdrop-filter]:bg-background/75 sticky top-0 z-30 flex flex-wrap items-center gap-x-6 gap-y-3 border-b px-4 py-3 backdrop-blur sm:px-6">
@@ -54,6 +82,16 @@ export function AppHeader({ trailing }: { trailing?: React.ReactNode }) {
             )
           })}
         </nav>
+        <button
+          onClick={handleStartScan}
+          disabled={starting}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+          )}
+        >
+          <Play className="h-3 w-3" />
+          {starting ? "Starting…" : "Start Scan"}
+        </button>
       </div>
       {trailing != null ? (
         <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-4">
