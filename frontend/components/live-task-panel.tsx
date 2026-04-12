@@ -566,7 +566,7 @@ function LiveLeftColumn({
         >
           <div className="pointer-events-auto w-full min-w-0 px-4 sm:px-5">
             <motion.div
-              className="min-w-0 overflow-hidden rounded-xl border border-border/60 bg-background shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.07),0_0_28px_-8px_rgb(0_0_0_/_0.04)] dark:shadow-[0_0_72px_-12px_rgb(0_0_0_/_0.275),0_0_28px_-8px_rgb(0_0_0_/_0.175)]"
+              className="min-w-0 overflow-hidden rounded-lg border border-border/40 bg-background/95 shadow-[0_12px_40px_-16px_rgb(0_0_0_/_0.06),0_4px_16px_-8px_rgb(0_0_0_/_0.03)] backdrop-blur-sm dark:border-border/30 dark:bg-background/90 dark:shadow-[0_12px_40px_-16px_rgb(0_0_0_/_0.2),0_4px_16px_-8px_rgb(0_0_0_/_0.12)]"
               initial={
                 prefersReducedMotion ? false : { opacity: 0, y: 28 }
               }
@@ -577,7 +577,7 @@ function LiveLeftColumn({
                   : LISTING_CARD_ENTRANCE
               }
             >
-              <ProductCard scan={scan} />
+              <ProductCard scan={scan} compact />
             </motion.div>
           </div>
         </div>
@@ -586,7 +586,16 @@ function LiveLeftColumn({
   )
 }
 
-function ProductCard({ scan, posted = false }: { scan: Scan; posted?: boolean }) {
+function ProductCard({
+  scan,
+  posted = false,
+  compact = false,
+}: {
+  scan: Scan
+  posted?: boolean
+  /** Lighter, smaller styling for the floating live-view card */
+  compact?: boolean
+}) {
   const condition =
     scan.condition != null ? CONDITION_LABELS[scan.condition] : null
 
@@ -603,16 +612,23 @@ function ProductCard({ scan, posted = false }: { scan: Scan; posted?: boolean })
   const visibleDetails = details.filter(([, v]) => Boolean(v)).slice(0, 6)
 
   return (
-    <div className={cn(
-      "flex min-w-0 flex-col gap-4 p-4 sm:flex-row sm:gap-6 sm:p-5",
-      posted && "bg-gradient-to-br from-background to-emerald-50/20 dark:to-emerald-950/10"
-    )}>
+    <div
+      className={cn(
+        "flex min-w-0 flex-col sm:flex-row",
+        compact
+          ? "gap-3 p-3 sm:gap-4 sm:p-4"
+          : "gap-4 p-4 sm:gap-6 sm:p-5",
+        posted && "bg-gradient-to-br from-background to-emerald-50/20 dark:to-emerald-950/10"
+      )}
+    >
       {/* Image Section */}
       <div className="w-full min-w-0 shrink-0 sm:w-auto">
         <div
           className={cn(
-            "relative mx-auto w-full min-w-0 max-w-[10rem] overflow-hidden rounded-xl bg-muted/50 shadow-sm",
-            "h-48 sm:mx-0 sm:max-w-none sm:h-44 sm:w-36 md:h-52 md:w-44 lg:h-56 lg:w-48 xl:h-64 xl:w-56"
+            "relative mx-auto w-full min-w-0 max-w-[10rem] overflow-hidden bg-muted/50 shadow-sm",
+            compact
+              ? "rounded-lg h-40 sm:mx-0 sm:max-w-none sm:h-36 sm:w-32 md:h-44 md:w-36 lg:h-48 lg:w-40 xl:h-52 xl:w-44"
+              : "rounded-xl h-48 sm:mx-0 sm:max-w-none sm:h-44 sm:w-36 md:h-52 md:w-44 lg:h-56 lg:w-48 xl:h-64 xl:w-56"
           )}
         >
           {scan.photos?.[0] ? (
@@ -629,13 +645,18 @@ function ProductCard({ scan, posted = false }: { scan: Scan; posted?: boolean })
           )}
 
           {/* Status Badge Overlay */}
-          <div className="absolute top-3 left-3">
-             <span className={cn(
-               "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider shadow-sm backdrop-blur-md",
-               posted 
-                 ? "bg-emerald-500/90 text-white" 
-                 : "bg-background/95 text-foreground"
-             )}>
+          <div className={cn("absolute left-3", compact ? "top-2" : "top-3")}>
+             <span
+               className={cn(
+                 "inline-flex items-center gap-1 rounded-full uppercase shadow-sm backdrop-blur-md",
+                 compact
+                   ? "px-2 py-0.5 text-[9px] font-medium tracking-wide"
+                   : "gap-1.5 px-2.5 py-1 text-[10px] font-bold tracking-wider",
+                 posted
+                   ? "bg-emerald-500/90 text-white"
+                   : "bg-background/95 text-foreground"
+               )}
+             >
                 {posted ? (
                   <>
                     <Check className="size-3 stroke-[3]" />
@@ -649,9 +670,24 @@ function ProductCard({ scan, posted = false }: { scan: Scan; posted?: boolean })
 
           {/* Price Badge Overlay */}
           {scan.price ? (
-            <div className="absolute bottom-3 right-3 sm:hidden">
-              <div className="rounded-lg bg-background/95 px-3 py-1.5 shadow-md backdrop-blur-md border border-white/10">
-                <span className="text-base font-bold text-foreground tabular-nums">
+            <div
+              className={cn(
+                "absolute right-3 sm:hidden",
+                compact ? "bottom-2" : "bottom-3"
+              )}
+            >
+              <div
+                className={cn(
+                  "rounded-md bg-background/95 shadow-sm backdrop-blur-md border border-white/10",
+                  compact ? "px-2 py-1" : "rounded-lg px-3 py-1.5 shadow-md"
+                )}
+              >
+                <span
+                  className={cn(
+                    "text-foreground tabular-nums",
+                    compact ? "text-sm font-medium" : "text-base font-bold"
+                  )}
+                >
                   {scan.price} DKK
                 </span>
               </div>
@@ -662,43 +698,98 @@ function ProductCard({ scan, posted = false }: { scan: Scan; posted?: boolean })
 
       {/* Info Section */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="mb-5 flex items-start justify-between gap-4">
+        <div
+          className={cn(
+            "flex items-start justify-between gap-3",
+            compact ? "mb-3" : "mb-5 gap-4"
+          )}
+        >
           <div className="min-w-0">
-            <div className="mb-2 flex items-center gap-2">
+            <div className={cn("flex items-center gap-2", compact ? "mb-1" : "mb-2")}>
               <span
                 className={cn(
-                  "flex h-2 w-2 rounded-full",
+                  "flex rounded-full",
+                  compact ? "h-1.5 w-1.5" : "h-2 w-2",
                   posted ? "bg-emerald-500 animate-pulse" : "bg-blue-500"
                 )}
               />
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span
+                className={cn(
+                  "uppercase text-muted-foreground",
+                  compact
+                    ? "text-[10px] font-medium tracking-wide"
+                    : "text-[11px] font-semibold tracking-wider"
+                )}
+              >
                 {posted ? "Posted to Vinted" : "Analysis in progress"}
               </span>
             </div>
-            <h3 className="text-xl font-bold tracking-tight text-foreground line-clamp-2 md:text-2xl">
+            <h3
+              className={cn(
+                "tracking-tight text-foreground line-clamp-2",
+                compact
+                  ? "text-base font-semibold md:text-lg"
+                  : "text-xl font-bold md:text-2xl"
+              )}
+            >
               {scan.title ?? ""}
             </h3>
           </div>
 
           {scan.price ? (
             <div className="hidden shrink-0 text-right sm:block">
-              <div className="text-2xl font-bold tracking-tight text-foreground tabular-nums">
+              <div
+                className={cn(
+                  "tracking-tight text-foreground tabular-nums",
+                  compact ? "text-lg font-semibold" : "text-2xl font-bold"
+                )}
+              >
                 {scan.price}
               </div>
-              <div className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">DKK</div>
+              <div
+                className={cn(
+                  "uppercase text-muted-foreground",
+                  compact
+                    ? "text-[9px] font-medium tracking-wide"
+                    : "text-[10px] font-bold tracking-widest"
+                )}
+              >
+                DKK
+              </div>
             </div>
           ) : null}
         </div>
 
         {/* Details Grid */}
         {visibleDetails.length > 0 ? (
-          <div className="mb-6 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3">
+          <div
+            className={cn(
+              "grid grid-cols-2 sm:grid-cols-3",
+              compact
+                ? "mb-4 gap-x-4 gap-y-3"
+                : "mb-6 gap-x-6 gap-y-4"
+            )}
+          >
             {visibleDetails.map(([label, value]) => (
               <div key={label} className="min-w-0">
-                <dt className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground/70">
+                <dt
+                  className={cn(
+                    "uppercase text-muted-foreground/70",
+                    compact
+                      ? "text-[9px] font-medium tracking-wide"
+                      : "text-[10px] font-bold tracking-widest"
+                  )}
+                >
                   {label}
                 </dt>
-                <dd className="mt-0.5 truncate text-sm font-medium text-foreground">{value}</dd>
+                <dd
+                  className={cn(
+                    "mt-0.5 truncate text-foreground",
+                    compact ? "text-xs font-normal" : "text-sm font-medium"
+                  )}
+                >
+                  {value}
+                </dd>
               </div>
             ))}
           </div>
@@ -706,8 +797,18 @@ function ProductCard({ scan, posted = false }: { scan: Scan; posted?: boolean })
 
         {/* Description */}
         {scan.description ? (
-          <div className="mt-auto border-t border-border/40 pt-5">
-            <p className="line-clamp-2 text-sm leading-relaxed text-foreground/70 italic">
+          <div
+            className={cn(
+              "mt-auto border-t border-border/40",
+              compact ? "pt-3" : "pt-5"
+            )}
+          >
+            <p
+              className={cn(
+                "line-clamp-2 text-foreground/70 italic",
+                compact ? "text-xs leading-relaxed" : "text-sm leading-relaxed"
+              )}
+            >
               &ldquo;{scan.description}&rdquo;
             </p>
           </div>
