@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import os
+from pathlib import Path
 import threading
 import time
 import traceback
@@ -199,8 +200,18 @@ class _CameraBroadcaster:
             self._condition.notify_all()
 
     def _run(self) -> None:
-        capture = cv2.VideoCapture(self._index)
+        # Suppress noisy OpenCV warnings when camera hardware is absent.
+        prev_log = os.environ.get("OPENCV_LOG_LEVEL")
+        os.environ["OPENCV_LOG_LEVEL"] = "SILENT"
+        try:
+            capture = cv2.VideoCapture(self._index)
+        finally:
+            if prev_log is None:
+                os.environ.pop("OPENCV_LOG_LEVEL", None)
+            else:
+                os.environ["OPENCV_LOG_LEVEL"] = prev_log
         if not capture.isOpened():
+            logger.warning("camera index %d unavailable", self._index)
             with self._condition:
                 self._error = f"could not open camera index {self._index}"
                 self._condition.notify_all()
@@ -275,6 +286,15 @@ class _CameraBroadcaster:
 
 
 _camera = _CameraBroadcaster(_CAMERA_INDEX)
+
+_LOCAL_IMAGE_PATH = Path(__file__).parent / "hat.jpg"
+
+
+def _read_local_image() -> bytes:
+    """Read the local test image (hat.jpg) from disk."""
+    if not _LOCAL_IMAGE_PATH.exists():
+        raise RuntimeError(f"local image not found: {_LOCAL_IMAGE_PATH}")
+    return _LOCAL_IMAGE_PATH.read_bytes()
 
 _BOUNDARY = "autothrifterframe"
 
@@ -413,7 +433,7 @@ class _RobotBroadcaster:
                 if follower.is_connected:
                     follower.disconnect()
             except Exception:  # noqa: BLE001 — best effort teardown
-                logger.exception("error disconnecting robot follower")
+                logger.warning("error disconnecting robot follower")
 
     def set_owned_mode(self, owned: bool) -> None:
         """Switch between owned poll mode and externally-published mode.
@@ -444,7 +464,7 @@ class _RobotBroadcaster:
                     if follower.is_connected:
                         follower.disconnect()
                 except Exception:  # noqa: BLE001
-                    logger.exception("error disconnecting robot follower")
+                    logger.warning("error disconnecting robot follower")
 
     def publish(self, positions: dict[str, float]) -> None:
         """Push a joint-position dict from an external producer."""
@@ -489,7 +509,7 @@ class _RobotBroadcaster:
             try:
                 self._follower = self._connect_follower()
             except Exception as exc:  # noqa: BLE001 — surface connect errors to clients
-                logger.exception("robot follower connect failed")
+                logger.warning("robot follower connect failed: %s", exc)
                 with self._condition:
                     self._error = f"robot connect failed: {exc}"
                     self._condition.notify_all()
@@ -506,7 +526,7 @@ class _RobotBroadcaster:
                     try:
                         obs = self._follower.get_observation()
                     except Exception as exc:  # noqa: BLE001
-                        logger.exception("robot get_observation failed")
+                        logger.warning("robot get_observation failed: %s", exc)
                         with self._condition:
                             self._error = f"robot read failed: {exc}"
                             self._condition.notify_all()
@@ -538,7 +558,7 @@ class _RobotBroadcaster:
                     if follower.is_connected:
                         follower.disconnect()
                 except Exception:  # noqa: BLE001
-                    logger.exception("error disconnecting robot follower")
+                    logger.warning("error disconnecting robot follower")
             with self._condition:
                 self._condition.notify_all()
 
@@ -1619,8 +1639,16 @@ class TaskStartRequest(BaseModel):
     )
     headless: bool = Field(default=True)
     submit: bool = Field(
-        default=False,
+        default=True,
         description="Actually post to Vinted when the listing is ready",
+    )
+    skip_ai: bool = Field(
+        default=False,
+        description="Skip robot arm VLA inference – capture the image immediately and proceed to the LLM listing pipeline.",
+    )
+    use_local_camera: bool = Field(
+        default=False,
+        description="Use the local (built-in) webcam instead of the robot camera for the snapshot.",
     )
 
 
@@ -1636,52 +1664,56 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
     db = await acreate_client(url, key)
 
     try:
-        infer_status = _inference.status()
-        if infer_status["status"] in ("loading", "running", "stopping"):
-            raise RuntimeError("Robot arm is busy")
-
-        # 1 ── Start robot inference ──────────────────────────────────────
-        infer_req = InferStartRequest(
-            model=request.model,
-            task=request.task,
-            duration=request.duration,
-            dry_run=request.dry_run,
-            device=request.device,
-            wrist_only=request.wrist_only,
-        )
-        await asyncio.to_thread(_inference.start, infer_req)
-
-        # Wait for inference to transition from "loading" to "running" so
-        # the snapshot timer starts *after* the robot is actually moving.
-        for _ in range(300):  # up to ~60 s for model load
+        if not request.skip_ai:
             infer_status = _inference.status()
-            if infer_status["status"] == "running":
-                break
-            if infer_status["status"] in ("error", "idle"):
-                raise RuntimeError(
-                    f"Inference failed to start: {infer_status.get('message', 'unknown')}"
-                )
-            await asyncio.sleep(0.2)
-        else:
-            raise RuntimeError("Timed out waiting for inference to start")
+            if infer_status["status"] in ("loading", "running", "stopping"):
+                raise RuntimeError("Robot arm is busy")
 
-        # 2 ── Wait until snapshot moment ─────────────────────────────────
-        snapshot_delay = (
-            request.snapshot_at
-            if request.snapshot_at is not None
-            else request.duration / 2
-        )
-        await asyncio.sleep(snapshot_delay)
-
-        # Bail early if inference died while we were sleeping.
-        infer_status = _inference.status()
-        if infer_status["status"] == "error":
-            raise RuntimeError(
-                f"Inference failed: {infer_status.get('message', 'unknown')}"
+            # 1 ── Start robot inference ──────────────────────────────────
+            infer_req = InferStartRequest(
+                model=request.model,
+                task=request.task,
+                duration=request.duration,
+                dry_run=request.dry_run,
+                device=request.device,
+                wrist_only=request.wrist_only,
             )
+            await asyncio.to_thread(_inference.start, infer_req)
+
+            # Wait for inference to transition from "loading" to "running"
+            # so the snapshot timer starts *after* the robot is moving.
+            for _ in range(300):  # up to ~60 s for model load
+                infer_status = _inference.status()
+                if infer_status["status"] == "running":
+                    break
+                if infer_status["status"] in ("error", "idle"):
+                    raise RuntimeError(
+                        f"Inference failed to start: {infer_status.get('message', 'unknown')}"
+                    )
+                await asyncio.sleep(0.2)
+            else:
+                raise RuntimeError("Timed out waiting for inference to start")
+
+            # 2 ── Wait until snapshot moment ─────────────────────────────
+            snapshot_delay = (
+                request.snapshot_at
+                if request.snapshot_at is not None
+                else request.duration / 2
+            )
+            await asyncio.sleep(snapshot_delay)
+
+            # Bail early if inference died while we were sleeping.
+            infer_status = _inference.status()
+            if infer_status["status"] == "error":
+                raise RuntimeError(
+                    f"Inference failed: {infer_status.get('message', 'unknown')}"
+                )
 
         # 3 ── Capture camera snapshot ────────────────────────────────────
-        frame_bytes = await asyncio.to_thread(_camera.snapshot)
+        if request.use_local_camera:
+            frame_bytes = await asyncio.to_thread(_read_local_image)
+        else:
+            frame_bytes = await asyncio.to_thread(_camera.snapshot)
 
         # 4 ── Upload photo to Supabase for immediate frontend visibility ─
         photo_object = f"scans/{scan_id}/snapshot.jpg"
@@ -1690,7 +1722,7 @@ async def _run_task(scan_id: str, request: TaskStartRequest) -> None:
             file=frame_bytes,
             file_options={"content-type": "image/jpeg"},
         )
-        photo_url = db.storage.from_(_PHOTO_BUCKET).get_public_url(photo_object)
+        photo_url = await db.storage.from_(_PHOTO_BUCKET).get_public_url(photo_object)
 
         await (
             db.table("scans")
